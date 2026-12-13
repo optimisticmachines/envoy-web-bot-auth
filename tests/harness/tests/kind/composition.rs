@@ -45,7 +45,7 @@ async fn envoy_security_policy_consumes_verified_identity() -> Result<(), String
         port,
         "/composition/auth",
         PRIVATE_KEY_A,
-        "https://fixture.web-bot-auth.test",
+        "https://fixture.web-bot-auth.test/.well-known/http-message-signatures-directory",
         200,
         &[],
     )?;
@@ -112,7 +112,7 @@ async fn global_rate_limit_shares_identity_across_proxies() -> Result<(), String
         first.port(),
         "/composition/quota",
         PRIVATE_KEY_A,
-        "https://fixture.web-bot-auth.test",
+        "https://fixture.web-bot-auth.test/.well-known/http-message-signatures-directory",
         200,
         &[],
     )?;
@@ -120,7 +120,7 @@ async fn global_rate_limit_shares_identity_across_proxies() -> Result<(), String
         second.port(),
         "/composition/quota",
         PRIVATE_KEY_A,
-        "https://fixture.web-bot-auth.test",
+        "https://fixture.web-bot-auth.test/.well-known/http-message-signatures-directory",
         200,
         &[],
     )?;
@@ -128,7 +128,7 @@ async fn global_rate_limit_shares_identity_across_proxies() -> Result<(), String
         first.port(),
         "/composition/quota",
         PRIVATE_KEY_A,
-        "https://fixture.web-bot-auth.test",
+        "https://fixture.web-bot-auth.test/.well-known/http-message-signatures-directory",
         429,
         &[],
     )?;

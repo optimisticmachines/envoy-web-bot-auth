@@ -7,23 +7,6 @@ spec:
   filterOrder:
     - name: envoy.filters.http.dynamic_modules
       before: envoy.filters.http.rbac
-  bootstrap:
-    type: JSONPatch
-    jsonPatches:
-      - op: add
-        path: /static_resources/clusters/-
-        value:
-          name: web-bot-auth-key-resolver
-          connect_timeout: 2s
-          type: STATIC
-          load_assignment:
-            cluster_name: web-bot-auth-key-resolver
-            endpoints:
-              - lb_endpoints:
-                  - endpoint:
-                      address:
-                        pipe:
-                          path: /run/wba/resolver.sock
   provider:
     type: Kubernetes
     kubernetes:
@@ -37,7 +20,7 @@ spec:
             - name: web-bot-auth-runtime
               emptyDir: {}
         container:
-          image: envoyproxy/envoy:distroless-v1.39.1@sha256:eb2c01c13125d1629637cb4e4cce7207009fb7cc2c8027f9742758549d15b6f4
+          image: envoyproxy/envoy:distroless-v1.40.2@sha256:09ca6f2140a61ad8df11779a4a30d52b48433d444466328494f9188c9c35eded
           volumeMounts:
             - name: web-bot-auth-module
               mountPath: /etc/envoy/dynamic-modules
@@ -105,6 +88,16 @@ spec:
           path: /etc/envoy/dynamic-modules/libenvoy_web_bot_auth.so
       doNotClose: true
       loadGlobally: false
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata:
+  name: web-bot-auth-key-resolver
+  namespace: default
+spec:
+  endpoints:
+    - unix:
+        path: /run/wba/resolver.sock
 ---
 apiVersion: gateway.networking.k8s.io/v1
 kind: GatewayClass
@@ -216,13 +209,23 @@ spec:
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: web-bot-auth
+  backends:
+    - name: resolver
+      backendRef:
+        group: gateway.envoyproxy.io
+        kind: Backend
+        name: web-bot-auth-key-resolver
+      backendSettings:
+        timeout:
+          tcp:
+            connectTimeout: 2s
   dynamicModule:
     - name: envoy-web-bot-auth
       filterName: web-bot-auth
       config:
         mode: observe
         resolver:
-          cluster: web-bot-auth-key-resolver
+          backend: resolver
           timeout_ms: 2000
         max_signature_lifetime_seconds: 86400
         clock_skew_seconds: 5

@@ -5,7 +5,7 @@ use crate::{
     PSEUDO_HEADER_METHOD, PSEUDO_HEADER_PATH, PSEUDO_HEADER_SCHEME,
 };
 use envoy_proxy_dynamic_modules_rust_sdk::{EnvoyBuffer, EnvoyHttpFilter};
-use sfv::SerializeValue;
+use sfv::FieldType;
 use web_bot_auth::components::{CoveredComponent, DerivedComponent, HTTPFieldParameters};
 use web_bot_auth::message_signatures::SignedMessage;
 
@@ -176,12 +176,12 @@ impl SignedMessage for RequestComponents {
 fn select_dictionary_member(field_values: &[String], key: &str) -> Option<String> {
     let mut dictionary = sfv::Dictionary::new();
     for field_value in field_values {
-        sfv::Parser::new(field_value)
-            .parse_dictionary_with_visitor(&mut dictionary)
+        dictionary = sfv::Parser::new(field_value)
+            .parse_dictionary_with_visitor(dictionary)
             .ok()?;
     }
     match dictionary.get(key)? {
-        sfv::ListEntry::Item(item) => Some(item.serialize_value()),
+        sfv::ListEntry::Item(item) => Some(item.serialize()),
         sfv::ListEntry::InnerList(_) => None,
     }
 }

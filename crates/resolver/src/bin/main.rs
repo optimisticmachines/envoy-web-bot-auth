@@ -323,7 +323,7 @@ fn app_with_fixture(
 ) -> Router {
     let body_limit = resolver.inbound_body_limit();
     Router::new()
-        .route("/v1/resolve", post(resolve_fixture))
+        .route("/v2/resolve", post(resolve_fixture))
         .route("/v1/fixture", post(configure_fixture))
         .route("/healthz", get(health))
         .layer(DefaultBodyLimit::max(body_limit))

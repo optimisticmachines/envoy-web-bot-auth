@@ -44,13 +44,23 @@ spec:
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: web-bot-auth-composition-auth
+  backends:
+    - name: resolver
+      backendRef:
+        group: gateway.envoyproxy.io
+        kind: Backend
+        name: web-bot-auth-key-resolver
+      backendSettings:
+        timeout:
+          tcp:
+            connectTimeout: 2s
   dynamicModule:
     - name: envoy-web-bot-auth
       filterName: web-bot-auth
       config:
         mode: observe
         resolver:
-          cluster: web-bot-auth-key-resolver
+          backend: resolver
           timeout_ms: 2000
         max_signature_lifetime_seconds: 86400
         clock_skew_seconds: 5
@@ -68,13 +78,23 @@ spec:
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: web-bot-auth-composition-quota
+  backends:
+    - name: resolver
+      backendRef:
+        group: gateway.envoyproxy.io
+        kind: Backend
+        name: web-bot-auth-key-resolver
+      backendSettings:
+        timeout:
+          tcp:
+            connectTimeout: 2s
   dynamicModule:
     - name: envoy-web-bot-auth
       filterName: web-bot-auth
       config:
         mode: observe
         resolver:
-          cluster: web-bot-auth-key-resolver
+          backend: resolver
           timeout_ms: 2000
         max_signature_lifetime_seconds: 86400
         clock_skew_seconds: 5

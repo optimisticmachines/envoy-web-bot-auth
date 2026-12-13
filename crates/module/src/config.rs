@@ -2,7 +2,7 @@ use serde::Deserialize;
 use std::error::Error;
 use std::fmt;
 
-const DEFAULT_CLUSTER: &str = "web-bot-auth-key-resolver";
+pub(crate) const DEFAULT_CLUSTER: &str = "web-bot-auth-key-resolver";
 const DEFAULT_TIMEOUT_MS: u64 = 2_000;
 // Keep this at Envoy's outer callout ceiling.
 const MAX_TIMEOUT_MS: u64 = 2_000;
@@ -28,18 +28,28 @@ pub(crate) enum Mode {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ResolverSettings {
-    #[serde(default = "default_cluster")]
-    pub(crate) cluster: String,
+    #[serde(default, deserialize_with = "deserialize_selector")]
+    pub(crate) cluster: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_selector")]
+    pub(crate) backend: Option<String>,
     #[serde(default = "default_timeout_ms")]
     pub(crate) timeout_ms: u64,
     #[serde(default)]
     pub(crate) cache: Option<ResolverCacheSettings>,
 }
 
+// Omitted selectors use defaults. Explicit null must not silently choose a different backend.
+fn deserialize_selector<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
+}
+
 impl Default for ResolverSettings {
     fn default() -> Self {
         Self {
-            cluster: default_cluster(),
+            cluster: None,
+            backend: None,
             timeout_ms: default_timeout_ms(),
             cache: None,
         }
@@ -92,6 +102,8 @@ impl Default for Settings {
 pub(crate) enum ConfigError {
     Json(serde_json::Error),
     EmptyResolverCluster,
+    ConflictingResolverTarget,
+    InvalidResolverBackend,
     ZeroResolverTimeout,
     ResolverTimeoutTooLarge,
     InvalidResolverCacheEntries,
@@ -105,6 +117,14 @@ impl fmt::Display for ConfigError {
         match self {
             Self::Json(error) => write!(formatter, "{error}"),
             Self::EmptyResolverCluster => write!(formatter, "resolver.cluster must not be empty"),
+            Self::ConflictingResolverTarget => write!(
+                formatter,
+                "resolver.cluster and resolver.backend are mutually exclusive"
+            ),
+            Self::InvalidResolverBackend => write!(
+                formatter,
+                "resolver.backend must be a lowercase DNS label of at most 63 bytes"
+            ),
             Self::ZeroResolverTimeout => write!(formatter, "resolver.timeout_ms must be positive"),
             Self::ResolverTimeoutTooLarge => write!(
                 formatter,
@@ -138,8 +158,22 @@ impl Settings {
         } else {
             serde_json::from_slice(config).map_err(ConfigError::Json)?
         };
-        if settings.resolver.cluster.is_empty() {
+        if settings.resolver.cluster.as_deref() == Some("") {
             return Err(ConfigError::EmptyResolverCluster);
+        }
+        if settings.resolver.cluster.is_some() && settings.resolver.backend.is_some() {
+            return Err(ConfigError::ConflictingResolverTarget);
+        }
+        if let Some(alias) = &settings.resolver.backend {
+            let valid_edge = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+            if alias.is_empty()
+                || alias.len() > 63
+                || !alias.bytes().all(|byte| valid_edge(byte) || byte == b'-')
+                || !valid_edge(alias.as_bytes()[0])
+                || !valid_edge(alias.as_bytes()[alias.len() - 1])
+            {
+                return Err(ConfigError::InvalidResolverBackend);
+            }
         }
         if settings.resolver.timeout_ms == 0 {
             return Err(ConfigError::ZeroResolverTimeout);
@@ -182,9 +216,6 @@ fn valid_component_name(component: &str) -> bool {
     )
 }
 
-fn default_cluster() -> String {
-    DEFAULT_CLUSTER.to_owned()
-}
 const fn default_timeout_ms() -> u64 {
     DEFAULT_TIMEOUT_MS
 }
@@ -214,10 +245,53 @@ mod tests {
         )
         .expect("valid settings should parse");
         assert_eq!(settings.mode, Mode::Required);
-        assert_eq!(settings.resolver.cluster, "resolver");
+        assert_eq!(settings.resolver.cluster.as_deref(), Some("resolver"));
         assert_eq!(settings.required_components, ["@method", "@path"]);
         assert!(!settings.forward_identity_headers);
         assert!(settings.resolver.cache.is_none());
+    }
+
+    #[test]
+    fn backend_aliases_are_explicit_and_validated() {
+        let settings = Settings::parse(br#"{"resolver":{"backend":"resolver"}}"#).unwrap();
+        assert_eq!(settings.resolver.backend.as_deref(), Some("resolver"));
+        assert!(settings.resolver.cluster.is_none());
+        assert!(matches!(
+            Settings::parse(br#"{"resolver":{"backend":"resolver","cluster":"fixed"}}"#),
+            Err(ConfigError::ConflictingResolverTarget)
+        ));
+        assert!(matches!(
+            Settings::parse(br#"{"resolver":{"cluster":""}}"#),
+            Err(ConfigError::EmptyResolverCluster)
+        ));
+        for config in [
+            br#"{"resolver":{"cluster":null}}"#.as_slice(),
+            br#"{"resolver":{"backend":null}}"#.as_slice(),
+        ] {
+            assert!(matches!(Settings::parse(config), Err(ConfigError::Json(_))));
+        }
+        for alias in [
+            "",
+            "Resolver",
+            "a.b",
+            "-resolver",
+            "resolver-",
+            "a_b",
+            &"a".repeat(64),
+        ] {
+            let json = serde_json::json!({"resolver": {"backend": alias}});
+            assert!(
+                matches!(
+                    Settings::parse(json.to_string().as_bytes()),
+                    Err(ConfigError::InvalidResolverBackend)
+                ),
+                "{alias}"
+            );
+        }
+        for alias in ["a", "0", "resolver-1", &"a".repeat(63)] {
+            let json = serde_json::json!({"resolver": {"backend": alias}});
+            assert!(Settings::parse(json.to_string().as_bytes()).is_ok());
+        }
     }
 
     #[test]

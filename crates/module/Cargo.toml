@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Envoy dynamic module for Web Bot Auth verification with Ed25519"
+description = "Envoy dynamic module for Web Bot Auth verification with ML-DSA-44"
 publish = false
 
 [lib]
@@ -16,11 +16,14 @@ crate-type = ["cdylib", "rlib"]
 default = []
 
 [dependencies]
-envoy-proxy-dynamic-modules-rust-sdk = { git = "https://github.com/envoyproxy/envoy", rev = "b579d07d3ad7ee11d32b105e91a5a39ad24718d7" }
+envoy-proxy-dynamic-modules-rust-sdk = { git = "https://github.com/envoyproxy/envoy", rev = "b2d89e0ae53916f28770771fbdd49c5c99c5c5a2" }
 indexmap = "2.12"
 moka = { version = "0.12", features = ["sync"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-sfv = "0.13.0"
-web-bot-auth = "=0.7.0"
+sfv = "0.16"
+web-bot-auth = "=0.9.0"
 web-bot-auth-protocol.workspace = true
+
+[dev-dependencies]
+envoy-proxy-dynamic-modules-rust-sdk = { git = "https://github.com/envoyproxy/envoy", rev = "b2d89e0ae53916f28770771fbdd49c5c99c5c5a2", features = ["mock"] }

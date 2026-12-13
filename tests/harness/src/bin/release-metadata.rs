@@ -18,7 +18,6 @@ struct Compatibility {
     module_target: String,
     resolver_target: String,
     kubernetes_image_volume_minimum: String,
-    kubernetes_init_container_fallback: String,
 }
 
 #[derive(Debug, Parser)]
@@ -61,7 +60,6 @@ fn generate(arguments: &Arguments) -> Result<(), String> {
         "artifacts": {
             "module": "envoy-web-bot-auth-module",
             "resolver": "web-bot-auth-resolver",
-            "module_installer": "envoy-web-bot-auth-module-installer",
         },
         "compatibility": compatibility,
     });
@@ -109,13 +107,13 @@ mod tests {
         let path = temp_record(VALID);
         let compatibility = load_compatibility(&path).expect("record is valid");
         fs::remove_file(path).expect("temporary record can be removed");
-        assert_eq!(compatibility.envoy_gateway, "v1.9.1");
-        assert_eq!(compatibility.protocol_published, "2026-09-01");
+        assert_eq!(compatibility.envoy_gateway, "v1.10.1");
+        assert_eq!(compatibility.protocol_published, "2026-10-29");
     }
 
     #[test]
     fn missing_field_is_rejected() {
-        let path = temp_record(&VALID.replace("envoy_gateway = \"v1.9.1\"\n", ""));
+        let path = temp_record(&VALID.replace("envoy_gateway = \"v1.10.1\"\n", ""));
         let error = load_compatibility(&path).expect_err("missing field must fail");
         fs::remove_file(path).expect("temporary record can be removed");
         assert!(error.contains("envoy_gateway"));
@@ -123,7 +121,7 @@ mod tests {
 
     #[test]
     fn non_string_field_is_rejected() {
-        let path = temp_record(&VALID.replace("envoy_gateway = \"v1.9.1\"", "envoy_gateway = 1"));
+        let path = temp_record(&VALID.replace("envoy_gateway = \"v1.10.1\"", "envoy_gateway = 1"));
         let error = load_compatibility(&path).expect_err("wrong type must fail");
         fs::remove_file(path).expect("temporary record can be removed");
         assert!(error.contains("envoy_gateway"));
@@ -132,7 +130,7 @@ mod tests {
     #[test]
     fn malformed_digest_is_rejected() {
         let path = temp_record(&VALID.replace(
-            "sha256:eb2c01c13125d1629637cb4e4cce7207009fb7cc2c8027f9742758549d15b6f4",
+            "sha256:09ca6f2140a61ad8df11779a4a30d52b48433d444466328494f9188c9c35eded",
             "sha256:not-a-digest",
         ));
         let error = load_compatibility(&path).expect_err("malformed digest must fail");

@@ -15,15 +15,40 @@ attestations:
 |---|---|---|
 | Module | `ghcr.io/optimisticmachines/envoy-web-bot-auth-module` | Image volume containing the dynamic module library |
 | Resolver | `ghcr.io/optimisticmachines/envoy-web-bot-auth-resolver` | Resolver workload image |
-| Installer | `ghcr.io/optimisticmachines/envoy-web-bot-auth-module-installer` | Compatibility init container image |
 
-Pin a release digest in the operator managed deployment. The module image is
+The Kubernetes deployment requires image volume support and Kubernetes 1.35
+or newer. Pin a release digest in the deployment. The module image is
 not a runnable container.
 
 Register the shared library in the `EnvoyProxy` dynamic module list, make it
 available to Envoy, then use an `EnvoyExtensionPolicy` to attach it to a Gateway
-or HTTPRoute. The module's `resolver.cluster` must name an Envoy cluster that
-reaches the resolver.
+or HTTPRoute. On Envoy Gateway 1.10 and later, declare the resolver under
+`EnvoyExtensionPolicy.spec.backends` with alias `resolver` and set the module's
+`resolver.backend` to `resolver`. Envoy Gateway creates the callout cluster and
+publishes its name in route metadata. The module resolves that binding for each
+request before consulting its cache.
+
+Enable `extensionApis.enableExtensionBackends` in the Envoy Gateway controller
+configuration. The UDS sidecar also needs `extensionApis.enableBackend` because
+its binding references a Backend resource with a Unix socket endpoint. The
+Kind Make targets enable both settings. A Service binding only needs extension
+backends enabled. See the
+[backend dependency guide](https://gateway.envoyproxy.io/docs/tasks/extensibility/extension-backends/).
+
+For standalone Envoy or existing explicit cluster configurations, use
+`resolver.cluster`. It defaults to `web-bot-auth-key-resolver` when neither
+selector is supplied. `resolver.cluster` and `resolver.backend` are mutually
+exclusive. A missing, empty, or invalid route binding produces
+`unverified` with reason `resolver_binding`. Optional and required modes return
+HTTP 503, while observe mode continues without a verified identity. There is
+no fallback to a fixed cluster when an alias is configured.
+
+The module sends an HTTP POST to `/v2/resolve` on the selected cluster using
+`web-bot-auth-resolver` as the request authority. The `resolver.timeout_ms`
+setting controls the callout timeout. Cross namespace backend references
+require ReferenceGrant permission.
+Envoy Gateway rejects invalid declared dependencies, which can make affected
+routes return HTTP 500 before the module runs.
 
 The resolver can run as a sidecar over a shared UDS socket or as an operator
 managed service. The sidecar keeps the resolver local. Service replicas have
@@ -31,7 +56,7 @@ independent in memory caches and expose an unauthenticated resolver API, so the
 operator must restrict its network access.
 
 The [Kind integration manifest](../examples/kind/resources.yaml) demonstrates
-the UDS sidecar wiring, module registration, resolver cluster, and policy
+the UDS sidecar wiring, module registration, resolver binding, and policy
 attachment. It also creates a dedicated GatewayClass, Gateway, and Echo backend
 and uses locally loaded development images. Incorporate the relevant EnvoyProxy
 and policy configuration into the operator managed Gateway deployment.
@@ -50,13 +75,14 @@ Envoy.
 | Field | Default | Meaning |
 |---|---|---|
 | `mode` | `observe` | `observe`, `optional`, or `required` |
-| `resolver.cluster` | `web-bot-auth-key-resolver` | Envoy cluster for the resolver |
+| `resolver.cluster` | `web-bot-auth-key-resolver` when neither selector is set | Explicit Envoy cluster for the resolver |
+| `resolver.backend` | absent | Route backend alias, mutually exclusive with `resolver.cluster` |
 | `resolver.timeout_ms` | `2000` | Callout timeout, from 1 to 2000 ms |
 | `resolver.cache` | absent | Enable reuse of verified resolver answers |
 | `resolver.cache.max_entries` | `1024` | Cache capacity target, from 1 to 4096 entries |
 | `resolver.cache.max_ttl_ms` | `5000` | Maximum reuse time, from 1 to 60000 ms |
 | `max_signature_lifetime_seconds` | `86400` | Maximum accepted signature lifetime |
-| `clock_skew_seconds` | `5` | Accepted future clock skew |
+| `clock_skew_seconds` | `5` | Tolerance for future creation and past expiry |
 | `required_components` | `[]` | Components every signature must cover |
 | `accept_legacy_signature_agent` | `false` | Accept the older `Signature-Agent` item form |
 | `forward_identity_headers` | `true` | Send trusted status, identity, and key ID headers downstream |
@@ -66,7 +92,7 @@ cache can avoid resolver callouts while the answer is fresh. Enable it with:
 
 ```yaml
 resolver:
-  cluster: web-bot-auth-key-resolver
+  backend: resolver
   timeout_ms: 2000
   cache:
     max_entries: 1024
@@ -75,7 +101,8 @@ resolver:
 
 The cache is disabled when `resolver.cache` is absent. `cache: {}` uses the
 defaults above. Each filter configuration has its own cache, shared across
-Envoy workers.
+Envoy workers. Entries are scoped to the effective resolver cluster so routes
+with different bindings cannot reuse each other's resolver answers.
 
 An answer is stored only after signature verification succeeds. The cache keeps
 it for up to `max_ttl_ms`, but never longer than the resolver allows. Reads do
@@ -97,7 +124,7 @@ them for an upstream service.
 |---|---|---|
 | `x-web-bot-auth-status` | Header forwarding enabled | Verification outcome |
 | `x-web-bot-auth-identity` | Verified request | Normalized identifier |
-| `x-web-bot-auth-keyid` | Verified request | Ed25519 JWK thumbprint |
+| `x-web-bot-auth-keyid` | Verified request | ML-DSA-44 JWK thumbprint |
 
 When `forward_identity_headers` is true, the module sets the status header for
 every outcome and identity and key ID only for verified requests. Dynamic
@@ -112,7 +139,7 @@ and `keyid`.
 | `--listen` | `tcp://127.0.0.1:8081` | TCP address or Unix socket URI. Non loopback TCP exposes an unauthenticated API. |
 | `--egress-mode` | `direct` | `direct` or `proxy` |
 | `--allowed-port` | `443` | Repeat to allow destination ports |
-| `--allow-test-keys` | off | Permit known RFC test keys for development |
+| `--allow-test-keys` | off | Permit known ML-DSA-44 test keys for development |
 | `--resolution-timeout-ms` | `1800` | End to end resolver budget |
 | `--inbound-body-bytes` | `8192` | Maximum resolver JSON request body |
 | `--active-handlers` | `64` | Maximum concurrent handlers |

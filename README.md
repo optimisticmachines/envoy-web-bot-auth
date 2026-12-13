@@ -1,10 +1,13 @@
 # Envoy Web Bot Auth
 
 Envoy Web Bot Auth is an Envoy Dynamic Module and local resolver that uses
-Ed25519 to implement a profile of the [Web Bot Auth HTTP Message Signatures
+ML-DSA-44 to implement a profile of the [Web Bot Auth HTTP Message Signatures
 working group draft](https://datatracker.ietf.org/doc/draft-ietf-webbotauth-httpsig-protocol/).
-The reviewed implementation baseline is
-[`draft-ietf-webbotauth-httpsig-protocol-00`](https://www.ietf.org/archive/id/draft-ietf-webbotauth-httpsig-protocol-00.html).
+The key discovery and signature coverage rules follow
+[`draft-ietf-webbotauth-httpsig-protocol-01`](https://www.ietf.org/archive/id/draft-ietf-webbotauth-httpsig-protocol-01.html).
+Agents must sign with ML-DSA-44 and publish an AKP public key at the signed
+HTTPS URL. Ed25519 and dual Web Bot Auth signatures are unsupported.
+
 It verifies signed automated requests at the gateway, resolves public
 verification keys, and makes a trusted caller identity available to later Envoy
 policy.

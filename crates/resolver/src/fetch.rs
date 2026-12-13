@@ -112,41 +112,26 @@ impl FetchError {
     }
 }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub enum ResourceKind {
-    Jwks,
-    Cimd,
+pub(super) fn accept(url: &Url) -> &'static str {
+    if is_directory_url(url) {
+        "application/http-message-signatures-directory+json"
+    } else {
+        "application/jwk-set+json, application/json"
+    }
 }
 
-impl ResourceKind {
-    pub(crate) fn accept(self, url: &Url) -> &'static str {
-        match self {
-            Self::Jwks if is_directory_url(url) => {
-                "application/http-message-signatures-directory+json"
-            }
-            Self::Jwks => "application/jwk-set+json, application/json",
-            Self::Cimd => "application/json",
-        }
-    }
-
-    fn accepts_content_type(self, url: &Url, content_type: Option<&str>) -> bool {
-        let Some(essence) = content_type.and_then(|value| value.split(';').next()) else {
-            return false;
-        };
-        let essence = essence.trim().to_ascii_lowercase();
-        match self {
-            Self::Jwks if is_directory_url(url) => {
-                essence == "application/http-message-signatures-directory+json"
-            }
-            Self::Jwks => matches!(
-                essence.as_str(),
-                "application/jwk-set+json" | "application/json"
-            ),
-            Self::Cimd => {
-                essence == "application/json"
-                    || (essence.starts_with("application/") && essence.ends_with("+json"))
-            }
-        }
+fn accepts_content_type(url: &Url, content_type: Option<&str>) -> bool {
+    let Some(essence) = content_type.and_then(|value| value.split(';').next()) else {
+        return false;
+    };
+    let essence = essence.trim().to_ascii_lowercase();
+    if is_directory_url(url) {
+        essence == "application/http-message-signatures-directory+json"
+    } else {
+        matches!(
+            essence.as_str(),
+            "application/jwk-set+json" | "application/json"
+        )
     }
 }
 
@@ -157,7 +142,6 @@ pub(super) fn is_directory_url(url: &Url) -> bool {
 #[derive(Clone, Debug)]
 pub struct FetchRequest {
     pub url: Url,
-    pub kind: ResourceKind,
     pub headers: HeaderMap,
     pub selected_ip: IpAddr,
 }
@@ -278,7 +262,7 @@ impl HttpFetcher for ReqwestFetcher {
         let response = client
             .get(request.url.clone())
             .headers(request.headers.clone())
-            .header(http::header::ACCEPT, request.kind.accept(&request.url))
+            .header(http::header::ACCEPT, accept(&request.url))
             .header(http::header::ACCEPT_ENCODING, "identity")
             .send()
             .await
@@ -304,7 +288,7 @@ impl HttpFetcher for ReqwestFetcher {
             });
         }
         if status == http::StatusCode::OK
-            && !request.kind.accepts_content_type(
+            && !accepts_content_type(
                 &request.url,
                 headers
                     .get(http::header::CONTENT_TYPE)
@@ -379,21 +363,18 @@ mod tests {
                 .unwrap();
         let jwks = Url::parse("https://agent.example/keys").unwrap();
         assert_eq!(
-            ResourceKind::Jwks.accept(&directory),
+            accept(&directory),
             "application/http-message-signatures-directory+json"
         );
-        assert!(ResourceKind::Jwks.accepts_content_type(
+        assert!(accepts_content_type(
             &directory,
             Some("application/http-message-signatures-directory+json; charset=utf-8")
         ));
-        assert!(!ResourceKind::Jwks.accepts_content_type(&directory, Some("application/json")));
-        assert!(ResourceKind::Jwks.accepts_content_type(&jwks, Some("application/jwk-set+json")));
-        assert_eq!(ResourceKind::Cimd.accept(&jwks), "application/json");
-        assert!(ResourceKind::Cimd.accepts_content_type(
+        assert!(!accepts_content_type(&directory, Some("application/json")));
+        assert!(accepts_content_type(
             &jwks,
-            Some("application/example-client-metadata+json; charset=utf-8")
+            Some("application/jwk-set+json")
         ));
-        assert!(!ResourceKind::Cimd.accepts_content_type(&jwks, Some("text/json")));
     }
 
     #[test]
@@ -440,7 +421,6 @@ mod tests {
     fn request_for(url: Url) -> FetchRequest {
         FetchRequest {
             url,
-            kind: ResourceKind::Jwks,
             headers: HeaderMap::new(),
             selected_ip: "127.0.0.1".parse().unwrap(),
         }

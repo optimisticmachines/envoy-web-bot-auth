@@ -30,24 +30,12 @@ RUN case "$TARGETARCH" in \
 # volume. It is deliberately not a replacement Envoy image.
 FROM scratch AS module-artifact
 LABEL org.opencontainers.image.title="Envoy Web Bot Auth module" \
-      org.opencontainers.image.description="Envoy dynamic module for Web Bot Auth verification with Ed25519" \
+      org.opencontainers.image.description="Envoy dynamic module for Web Bot Auth verification with ML-DSA-44" \
       org.opencontainers.image.url="https://github.com/optimisticmachines/envoy-web-bot-auth" \
       org.opencontainers.image.documentation="https://github.com/optimisticmachines/envoy-web-bot-auth/blob/main/docs/operations.md" \
       org.opencontainers.image.source="https://github.com/optimisticmachines/envoy-web-bot-auth" \
       org.opencontainers.image.licenses="Apache-2.0"
 COPY --from=builder /out/libenvoy_web_bot_auth.so /libenvoy_web_bot_auth.so
-
-# Compatibility image for clusters without image volume support.
-FROM busybox:1.37.0@sha256:9db7b59979c38555a39def84a31fb98b5296952f9e3afd4f6f11f05b07adfab0 AS module-installer
-LABEL org.opencontainers.image.title="Envoy Web Bot Auth module installer" \
-      org.opencontainers.image.description="Kubernetes init-container fallback for the Envoy Web Bot Auth module" \
-      org.opencontainers.image.url="https://github.com/optimisticmachines/envoy-web-bot-auth" \
-      org.opencontainers.image.documentation="https://github.com/optimisticmachines/envoy-web-bot-auth/blob/main/docs/operations.md" \
-      org.opencontainers.image.source="https://github.com/optimisticmachines/envoy-web-bot-auth" \
-      org.opencontainers.image.licenses="Apache-2.0"
-COPY --from=builder /out/libenvoy_web_bot_auth.so /opt/web-bot-auth/libenvoy_web_bot_auth.so
-USER 65532:65532
-ENTRYPOINT ["/bin/sh", "-c", "cp /opt/web-bot-auth/libenvoy_web_bot_auth.so /work/libenvoy_web_bot_auth.so && chmod 0444 /work/libenvoy_web_bot_auth.so"]
 
 FROM scratch AS resolver
 LABEL org.opencontainers.image.title="Web Bot Auth resolver" \
@@ -83,4 +71,4 @@ ENTRYPOINT ["/web-bot-auth-resolver"]
 CMD ["serve-fixtures"]
 
 # Compatibility reference only: the tested Envoy 1.39 runtime.
-FROM docker.io/envoyproxy/envoy:distroless-v1.39.1@sha256:eb2c01c13125d1629637cb4e4cce7207009fb7cc2c8027f9742758549d15b6f4 AS compatible-envoy
+FROM docker.io/envoyproxy/envoy:distroless-v1.40.2@sha256:09ca6f2140a61ad8df11779a4a30d52b48433d444466328494f9188c9c35eded AS compatible-envoy

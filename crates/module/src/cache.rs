@@ -7,30 +7,24 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use web_bot_auth_protocol::{
-    CACHE_VALID_FOR_HEADER, DiscoveryMechanism, ResolveResponse, parse_discovery_target,
-};
+use web_bot_auth_protocol::{CACHE_VALID_FOR_HEADER, ResolveResponse, parse_discovery_target};
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(crate) struct ResolutionCacheKey {
-    discovery: DiscoveryMechanism,
+    cluster: String,
     fetch_url: String,
     key_id: String,
 }
 
 impl ResolutionCacheKey {
-    pub(crate) fn from_candidate(candidate: &VerificationCandidate) -> Option<Self> {
-        Self::new(
-            candidate.discovery,
-            &candidate.signed_url,
-            &candidate.key_id,
-        )
+    pub(crate) fn from_candidate(cluster: &str, candidate: &VerificationCandidate) -> Option<Self> {
+        Self::new(cluster, &candidate.signed_url, &candidate.key_id)
     }
 
-    fn new(discovery: DiscoveryMechanism, agent_url: &str, key_id: &str) -> Option<Self> {
-        let target = parse_discovery_target(agent_url, discovery).ok()?;
+    fn new(cluster: &str, agent_url: &str, key_id: &str) -> Option<Self> {
+        let target = parse_discovery_target(agent_url).ok()?;
         Some(Self {
-            discovery,
+            cluster: cluster.to_owned(),
             fetch_url: target.fetch_url.to_string(),
             key_id: key_id.to_owned(),
         })
@@ -124,11 +118,11 @@ pub(crate) fn cache_valid_for(headers: Option<&[(EnvoyBuffer, EnvoyBuffer)]>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use web_bot_auth_protocol::Ed25519Jwk;
+    use web_bot_auth_protocol::MlDsa44Jwk;
 
     fn key() -> ResolutionCacheKey {
         ResolutionCacheKey {
-            discovery: DiscoveryMechanism::JwksUri,
+            cluster: "resolver-a".into(),
             fetch_url: "https://agent.example/keys".into(),
             key_id: "key".into(),
         }
@@ -137,14 +131,14 @@ mod tests {
     fn response() -> ResolveResponse {
         ResolveResponse::Resolved {
             normalized_identifier: "https://agent.example/keys".into(),
-            jwk: Ed25519Jwk::new("JrQLj5P_89iXES9-vFgrIy29clF9CC_oPPsw3c5D0bs".into()),
+            jwk: MlDsa44Jwk::new(include_str!("../../../tests/vectors/ml-dsa-44.pub").into()),
         }
     }
 
     #[test]
     fn key_uses_fetch_url_rules() {
         let key = ResolutionCacheKey::new(
-            DiscoveryMechanism::JwksUri,
+            "resolver-a",
             "HTTPS://AGENT.EXAMPLE:443/keys?generation=2#ignored",
             "key",
         )
@@ -169,6 +163,22 @@ mod tests {
             Instant::now() - Duration::from_millis(50),
             Duration::from_secs(60),
         ));
+    }
+
+    #[test]
+    fn answers_are_isolated_by_resolver_cluster() {
+        let cache = ResolutionCache::new(&ResolverCacheSettings::default());
+        let first = key();
+        let mut second = first.clone();
+        second.cluster = "resolver-b".into();
+        assert!(cache.insert(
+            first.clone(),
+            response(),
+            Instant::now(),
+            Duration::from_secs(1)
+        ));
+        assert!(cache.get(&first).is_some());
+        assert!(cache.get(&second).is_none());
     }
 
     #[test]

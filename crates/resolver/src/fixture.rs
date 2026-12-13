@@ -3,22 +3,26 @@
 //! This module is compiled only with the non default `kind-fixtures` feature.
 //! It is not reachable from the production `serve` command.
 
-use super::{
-    DnsResolver, FetchError, FetchErrorKind, FetchRequest, FetchResponse, HttpFetcher, ResourceKind,
-};
+use super::{DnsResolver, FetchError, FetchErrorKind, FetchRequest, FetchResponse, HttpFetcher};
 use async_trait::async_trait;
 use http::{HeaderMap, HeaderValue, StatusCode, header};
 use serde::{Deserialize, Serialize};
 use std::{net::IpAddr, sync::Arc, time::Duration};
 use tokio::sync::RwLock;
-use web_bot_auth_protocol::Ed25519Jwk;
+use web_bot_auth_protocol::MlDsa44Jwk;
 
-pub const FIXTURE_AGENT_URL: &str = "https://fixture.web-bot-auth.test";
-pub const FIXTURE_AGENT_B_URL: &str = "https://fixture-b.web-bot-auth.test";
+pub const FIXTURE_AGENT_URL: &str =
+    "https://fixture-b.web-bot-auth.test/.well-known/http-message-signatures-directory";
 const FIXTURE_HOST: &str = "fixture.web-bot-auth.test";
 const FIXTURE_B_HOST: &str = "fixture-b.web-bot-auth.test";
-const AGENT_A_X: &str = "HeASB7bZRkoeg6vmjyELll2w181pbxHrCaCjIoBWtdo";
-const AGENT_B_X: &str = "BPGSJ5ZwWg-DHPYthdEJqbGMINULnW91nGkytUXlW4s";
+fn fixture_key(second: bool) -> MlDsa44Jwk {
+    let json = if second {
+        include_str!("../../../tests/harness/tests/kind/keys/agent-b.public.json")
+    } else {
+        include_str!("../../../tests/harness/tests/kind/keys/agent-a.public.json")
+    };
+    serde_json::from_str(json).expect("valid public fixture")
+}
 
 /// The only mutable behavior exposed by the fixture-only resolver command.
 /// All modes return bounded, deterministic responses.
@@ -82,50 +86,20 @@ impl FixtureTransport {
             | FixtureMode::CacheableV1
             | FixtureMode::RotatedV2
             | FixtureMode::Delayed => {
-                let x = if request.url.host_str() == Some(FIXTURE_B_HOST) {
-                    AGENT_B_X
-                } else {
-                    match mode {
-                        FixtureMode::RotatedV2 => AGENT_B_X,
-                        _ => AGENT_A_X,
-                    }
-                };
-                let agent_url = match request.url.host_str() {
-                    Some(FIXTURE_B_HOST) => FIXTURE_AGENT_B_URL,
-                    _ => FIXTURE_AGENT_URL,
-                };
-                match request.kind {
-                    ResourceKind::Jwks => {
-                        let kid = if request.url.path()
-                            == "/.well-known/http-message-signatures-directory"
-                        {
-                            format!(
-                                r#", "kid":"{}""#,
-                                Ed25519Jwk::new(x.to_owned()).b64_thumbprint()
-                            )
-                        } else {
-                            String::new()
-                        };
-                        format!(r#"{{"keys":[{{"kty":"OKP","crv":"Ed25519"{kid},"x":"{x}"}}]}}"#)
-                            .into_bytes()
-                    }
-                    ResourceKind::Cimd => format!(
-                        r#"{{"client_id":"{}","jwks_uri":"{agent_url}/jwks"}}"#,
-                        request.url
-                    )
-                    .into_bytes(),
-                }
+                let key = fixture_key(
+                    request.url.host_str() == Some(FIXTURE_B_HOST)
+                        || mode == FixtureMode::RotatedV2,
+                );
+                let mut jwk = serde_json::to_value(&key).unwrap();
+                jwk["kid"] = key.b64_thumbprint().into();
+                serde_json::to_vec(&serde_json::json!({"keys":[jwk]})).unwrap()
             }
             FixtureMode::Unavailable => unreachable!("handled before response construction"),
         };
-        let content_type = match request.kind {
-            ResourceKind::Jwks
-                if request.url.path() == "/.well-known/http-message-signatures-directory" =>
-            {
-                "application/http-message-signatures-directory+json"
-            }
-            ResourceKind::Jwks => "application/jwk-set+json",
-            ResourceKind::Cimd => "application/json",
+        let content_type = if super::fetch::is_directory_url(&request.url) {
+            "application/http-message-signatures-directory+json"
+        } else {
+            "application/jwk-set+json"
         };
         let mut headers = HeaderMap::new();
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
@@ -180,14 +154,11 @@ mod tests {
     use super::*;
     use crate::{DestinationPolicy, Limits, ResolverService};
     use std::sync::Arc;
-    use web_bot_auth_protocol::{
-        DiscoveryMechanism, ResolveRequest, ResolveResponse, ResolverApiVersion,
-    };
+    use web_bot_auth_protocol::{ResolveRequest, ResolveResponse, ResolverApiVersion};
 
     fn request() -> FetchRequest {
         FetchRequest {
             url: url::Url::parse("https://fixture.web-bot-auth.test/jwks").unwrap(),
-            kind: ResourceKind::Jwks,
             headers: HeaderMap::new(),
             selected_ip: "8.8.8.8".parse().unwrap(),
         }
@@ -200,7 +171,7 @@ mod tests {
         assert!(
             std::str::from_utf8(&response.body)
                 .unwrap()
-                .contains(AGENT_A_X)
+                .contains(&fixture_key(false).public_key)
         );
 
         fixture.set_mode(FixtureMode::RotatedV2).await;
@@ -208,7 +179,7 @@ mod tests {
         assert!(
             std::str::from_utf8(&response.body)
                 .unwrap()
-                .contains(AGENT_B_X)
+                .contains(&fixture_key(true).public_key)
         );
 
         fixture.set_mode(FixtureMode::Unavailable).await;
@@ -242,27 +213,21 @@ mod tests {
         let fetched = FixtureTransport::response(
             &FetchRequest {
                 url: directory_url.clone(),
-                kind: ResourceKind::Jwks,
                 headers: http::HeaderMap::new(),
                 selected_ip: "8.8.8.8".parse().expect("fixture address is valid"),
             },
             FixtureMode::HealthyV1,
         )
         .expect("fixture response is available");
-        let expected_key_id = Ed25519Jwk::new(AGENT_A_X.to_owned()).b64_thumbprint();
+        let expected_key_id = fixture_key(false).b64_thumbprint();
         assert!(
             std::str::from_utf8(&fetched.body)
                 .expect("fixture body is UTF-8")
                 .contains(&expected_key_id),
             "fixture directory body has the expected key thumbprint"
         );
-        crate::resource::parse_resource(
-            ResourceKind::Jwks,
-            &directory_url,
-            &fetched.body,
-            Limits::default().max_keys,
-        )
-        .expect("fixture directory body parses");
+        crate::resource::parse_resource(&directory_url, &fetched.body, Limits::default().max_keys)
+            .expect("fixture directory body parses");
         let service = ResolverService::new(
             Arc::new(fixture.clone()),
             Arc::new(fixture),
@@ -273,8 +238,7 @@ mod tests {
         .expect("fixture limits are valid");
         let response = service
             .resolve(ResolveRequest {
-                api_version: ResolverApiVersion::V1,
-                discovery: DiscoveryMechanism::Directory,
+                api_version: ResolverApiVersion::V2,
                 agent_url: FIXTURE_AGENT_URL.to_owned(),
                 key_id: expected_key_id,
             })

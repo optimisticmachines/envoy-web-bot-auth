@@ -71,9 +71,9 @@ pub(super) fn verify_resolver_response(
                     reason: Reason::ResolverIdentifier,
                 };
             }
-            let jwk = Thumbprintable::OKP {
-                crv: "Ed25519".into(),
-                x: wire_jwk.x,
+            let jwk = Thumbprintable::AKP {
+                alg: "ML-DSA-44".into(),
+                pub_key: wire_jwk.public_key,
             };
             if jwk.b64_thumbprint() != candidate.key_id {
                 return VerificationResult::Unverified {
@@ -88,7 +88,12 @@ pub(super) fn verify_resolver_response(
                     reason: Reason::KeyAlgorithm,
                 };
             }
-            if candidate.verifier.verify(&keyring, None).is_err() {
+            // The candidate already passed our lifetime and clock skew checks.
+            if candidate
+                .verifier
+                .verify_ignore_expiry(&keyring, None)
+                .is_err()
+            {
                 return VerificationResult::Invalid {
                     kind: InvalidKind::Rejected,
                     reason: Reason::SignatureVerification,
@@ -107,7 +112,7 @@ mod tests {
     use super::*;
     use crate::RequestComponents;
     use serde::Deserialize;
-    use web_bot_auth_protocol::Ed25519Jwk;
+    use web_bot_auth_protocol::MlDsa44Jwk;
 
     #[derive(Deserialize)]
     struct Vector {
@@ -126,8 +131,8 @@ mod tests {
 
     fn candidate() -> VerificationCandidate {
         let vector: Vector =
-            serde_json::from_str(include_str!("../../../tests/vectors/draft-02-ed25519.json"))
-                .expect("the official vector is valid JSON");
+            serde_json::from_str(include_str!("../../../tests/vectors/ml-dsa-44.json"))
+                .expect("the frozen vector is valid JSON");
         let request = RequestComponents {
             method: vector.request.method,
             authority: vector.request.authority,
@@ -138,14 +143,29 @@ mod tests {
             ..RequestComponents::from_pseudo_headers("GET", "unused", "/unused")
         };
         VerificationCandidate::parse(&request, false, &[], 1_735_690_000, u64::MAX, 0)
-            .expect("the official vector is a valid candidate")
+            .expect("the frozen vector is a valid candidate")
     }
 
     fn response(identifier: &str, x: String) -> ResolveResponse {
         ResolveResponse::Resolved {
             normalized_identifier: identifier.into(),
-            jwk: Ed25519Jwk::new(x),
+            jwk: MlDsa44Jwk::new(x),
         }
+    }
+
+    #[test]
+    fn frozen_signature_and_resolved_public_key_establish_identity() {
+        let candidate = candidate();
+        let identifier = candidate.normalized_identifier.clone();
+        let key_id = candidate.key_id.clone();
+        let resolved = response(
+            &identifier,
+            include_str!("../../../tests/vectors/ml-dsa-44.pub").into(),
+        );
+        assert_eq!(
+            verify_resolver_response(candidate, Ok(resolved)),
+            VerificationResult::Verified(VerifiedIdentity { identifier, key_id })
+        );
     }
 
     #[test]
@@ -155,7 +175,7 @@ mod tests {
             candidate,
             Ok(response(
                 "https://other.example/keys",
-                "JrQLj5P_89iXES9-vFgrIy29clF9CC_oPPsw3c5D0bs".into(),
+                include_str!("../../../tests/vectors/ml-dsa-44.pub").into(),
             )),
         );
 
@@ -193,7 +213,7 @@ mod tests {
     #[test]
     fn rejects_an_unusable_resolver_jwk_as_unavailable() {
         let mut candidate = candidate();
-        let jwk = Ed25519Jwk::new("not-a-base64-key".into());
+        let jwk = MlDsa44Jwk::new("not-a-base64-key".into());
         candidate.key_id = jwk.b64_thumbprint();
         let result = verify_resolver_response(
             candidate,

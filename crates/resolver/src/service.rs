@@ -3,31 +3,31 @@
 use super::{
     cache::ResourceKey,
     controls::Limits,
-    fetch::{DnsResolver, FetchError, FetchErrorKind, HttpFetcher, ResourceKind},
+    fetch::{DnsResolver, FetchError, FetchErrorKind, HttpFetcher},
     loader::ResourceLoader,
     metrics::{Metrics, resolution_result},
-    resource::{ParsedResource, ResourceKeyEntry},
+    resource::ResourceKeyEntry,
     ssrf::DestinationPolicy,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use web_bot_auth_protocol::{
-    DiscoveryMechanism, Ed25519Jwk, MAX_AGENT_URL_BYTES, MAX_KEY_ID_BYTES, ResolveRequest,
-    ResolveResponse, ResolverApiVersion, parse_discovery_target,
+    MAX_AGENT_URL_BYTES, MAX_KEY_ID_BYTES, MlDsa44Jwk, ResolveRequest, ResolveResponse,
+    ResolverApiVersion, parse_discovery_target,
 };
 
-const TEST_KEY_THUMBPRINTS: &[&str] = &["poqkLGiymh_W0uP6PZFw-dvez3QJT5SolqXBCW38r0U"];
+const TEST_KEY_THUMBPRINTS: &[&str] = &[
+    "T4xl70S7MT6Zeq6r9V9fPJGVn76wfnXJ21-gyo0Gu6o",
+    "_YL2mufzZyKURVN-IIfSsPWrlJ4ytLUBQ4FeEB7TMTE",
+    "UfMh8xBkwSKhWcllpfd8iDPcXIj7TM2FaNBX96rQj8o",
+    "WgrJwmEEBt10jxJoaK-kys5EEuKYY1LJpdci01GQZTg",
+];
 
 #[derive(Clone, Debug)]
 pub struct Resolution {
     pub response: ResolveResponse,
     pub cache_valid_for: Duration,
-}
-
-struct LoadedKeys {
-    keys: Vec<ResourceKeyEntry>,
-    cache_valid_for: Duration,
 }
 
 #[derive(Clone)]
@@ -110,8 +110,13 @@ impl ResolverService {
             });
         }
 
-        let loaded = self.load_keys(request.discovery, target.fetch_url).await?;
-        let response = match select_key(&loaded.keys, &request.key_id) {
+        let loaded = self
+            .loader
+            .load(ResourceKey {
+                url: target.fetch_url,
+            })
+            .await?;
+        let response = match select_key(&loaded.resource, &request.key_id) {
             Some(jwk) => ResolveResponse::Resolved {
                 normalized_identifier,
                 jwk: jwk.clone(),
@@ -122,95 +127,26 @@ impl ResolverService {
         };
         Ok(Resolution {
             response,
-            cache_valid_for: loaded.cache_valid_for,
+            cache_valid_for: loaded.remaining_freshness(Instant::now()),
         })
-    }
-
-    async fn load_keys(
-        &self,
-        discovery: DiscoveryMechanism,
-        fetch_url: url::Url,
-    ) -> Result<LoadedKeys, FetchError> {
-        match discovery {
-            DiscoveryMechanism::Directory | DiscoveryMechanism::JwksUri => {
-                let representation = self
-                    .loader
-                    .load(ResourceKey {
-                        url: fetch_url,
-                        kind: ResourceKind::Jwks,
-                    })
-                    .await?;
-                match &representation.resource {
-                    ParsedResource::Jwks(keys) => Ok(LoadedKeys {
-                        keys: keys.clone(),
-                        cache_valid_for: representation.remaining_freshness(Instant::now()),
-                    }),
-                    ParsedResource::Cimd(_) => {
-                        Err(FetchError::new(FetchErrorKind::InvalidResource))
-                    }
-                }
-            }
-            DiscoveryMechanism::Cimd => {
-                let metadata = self
-                    .loader
-                    .load(ResourceKey {
-                        url: fetch_url,
-                        kind: ResourceKind::Cimd,
-                    })
-                    .await?;
-                let cimd = match &metadata.resource {
-                    ParsedResource::Cimd(cimd) => cimd.clone(),
-                    ParsedResource::Jwks(_) => {
-                        return Err(FetchError::new(FetchErrorKind::InvalidResource));
-                    }
-                };
-                if let Some(keys) = cimd.inline_jwks {
-                    return Ok(LoadedKeys {
-                        keys,
-                        cache_valid_for: metadata.remaining_freshness(Instant::now()),
-                    });
-                }
-                let jwks_url = cimd
-                    .jwks_uri
-                    .ok_or_else(|| FetchError::new(FetchErrorKind::InvalidResource))?;
-                let jwks = self
-                    .loader
-                    .load(ResourceKey {
-                        url: jwks_url,
-                        kind: ResourceKind::Jwks,
-                    })
-                    .await?;
-                match &jwks.resource {
-                    ParsedResource::Jwks(keys) => Ok(LoadedKeys {
-                        keys: keys.clone(),
-                        cache_valid_for: metadata
-                            .remaining_freshness(Instant::now())
-                            .min(jwks.remaining_freshness(Instant::now())),
-                    }),
-                    ParsedResource::Cimd(_) => {
-                        Err(FetchError::new(FetchErrorKind::InvalidResource))
-                    }
-                }
-            }
-        }
     }
 }
 
 fn validate_request(
     request: &ResolveRequest,
 ) -> Result<web_bot_auth_protocol::DiscoveryTarget, FetchError> {
-    if request.api_version != ResolverApiVersion::V1
+    if request.api_version != ResolverApiVersion::V2
         || request.key_id.is_empty()
         || request.key_id.len() > MAX_KEY_ID_BYTES
         || request.agent_url.len() > MAX_AGENT_URL_BYTES
     {
         return Err(FetchError::new(FetchErrorKind::BadRequest));
     }
-    parse_discovery_target(&request.agent_url, request.discovery)
+    parse_discovery_target(&request.agent_url)
         .map_err(|_| FetchError::new(FetchErrorKind::BadRequest))
 }
 
-fn select_key<'a>(keys: &'a [ResourceKeyEntry], key_id: &str) -> Option<&'a Ed25519Jwk> {
+fn select_key<'a>(keys: &'a [ResourceKeyEntry], key_id: &str) -> Option<&'a MlDsa44Jwk> {
     keys.iter()
         .find(|key| key.kid.as_deref() == Some(key_id))
         .or_else(|| keys.iter().find(|key| key.jwk.b64_thumbprint() == key_id))

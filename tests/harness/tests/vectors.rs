@@ -2,7 +2,7 @@
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
-use sfv::SerializeValue;
+use sfv::FieldType;
 use web_bot_auth::{
     WebBotAuthVerifier,
     components::{CoveredComponent, DerivedComponent, HTTPField},
@@ -22,7 +22,8 @@ struct Vector {
 
 #[derive(Deserialize)]
 struct PublicJwk {
-    x: String,
+    #[serde(rename = "pub")]
+    pub_key: String,
 }
 
 #[derive(Deserialize)]
@@ -47,11 +48,11 @@ impl SignedMessage for SignedVector {
                 match field.parameters.0.as_slice() {
                     [] => vec![self.signature_agent.clone()],
                     [web_bot_auth::components::HTTPFieldParameters::Key(key)] => {
-                        let dictionary = sfv::Parser::new(&self.signature_agent)
+                        let dictionary: sfv::Dictionary = sfv::Parser::new(&self.signature_agent)
                             .parse_dictionary()
                             .expect("the immutable vector has valid Signature-Agent syntax");
                         match dictionary.get(key.as_str()) {
-                            Some(sfv::ListEntry::Item(item)) => vec![item.serialize_value()],
+                            Some(sfv::ListEntry::Item(item)) => vec![item.serialize()],
                             _ => Vec::new(),
                         }
                     }
@@ -71,11 +72,11 @@ impl SignedMessage for SignedVector {
 }
 
 #[test]
-fn draft_02_ed25519_appendix_vector_verifies_without_generation() {
-    let vector: Vector = serde_json::from_str(include_str!("../../vectors/draft-02-ed25519.json"))
+fn frozen_ml_dsa_44_vector_verifies_without_generation() {
+    let vector: Vector = serde_json::from_str(include_str!("../../vectors/ml-dsa-44.json"))
         .expect("immutable vector JSON is valid");
     let public = URL_SAFE_NO_PAD
-        .decode(vector.public_jwk.x)
+        .decode(vector.public_jwk.pub_key)
         .expect("immutable vector public key is base64url");
     let verifier = WebBotAuthVerifier::parse(&SignedVector {
         authority: vector.request.authority,
@@ -83,10 +84,10 @@ fn draft_02_ed25519_appendix_vector_verifies_without_generation() {
         signature_input: vector.signature_input,
         signature: vector.signature,
     })
-    .expect("draft-02 vector parses");
+    .expect("ML-DSA-44 vector parses");
     let mut keyring = KeyRing::default();
-    keyring.import_raw(vector.thumbprint, Algorithm::Ed25519, public);
+    keyring.import_raw(vector.thumbprint, Algorithm::MlDsa44, public);
     verifier
         .verify(&keyring, None)
-        .expect("draft-02 Appendix E.2.1 signature verifies");
+        .expect("Frozen ML-DSA-44 signature verifies");
 }

@@ -1,1 +1,1 @@
-{"result":"resolved","normalized_identifier":"https://agent.example/keys","jwk":{"kty":"OKP","crv":"Ed25519","x":"TEST_X"}}
+{"result":"resolved","normalized_identifier":"https://agent.example/keys","jwk":{"kty":"AKP","alg":"ML-DSA-44","pub":"TEST_PUB"}}

@@ -15,7 +15,7 @@ mod ssrf;
 pub use controls::Limits;
 pub use fetch::{
     DnsResolver, EgressMode, FetchError, FetchErrorKind, FetchRequest, FetchResponse, HttpFetcher,
-    ProductionDns, ReqwestFetcher, ResourceKind,
+    ProductionDns, ReqwestFetcher,
 };
 #[cfg(feature = "kind-fixtures")]
 pub use fixture::{FIXTURE_AGENT_URL, FixtureMode, FixtureTransport};

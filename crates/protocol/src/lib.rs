@@ -15,67 +15,62 @@ pub const CACHE_VALID_FOR_HEADER: &str = "x-web-bot-auth-cache-valid-for-ms";
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub enum ResolverApiVersion {
-    /// First version of the module-to-resolver JSON contract.
-    #[serde(rename = "v1")]
-    V1,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Hash, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DiscoveryMechanism {
-    Directory,
-    JwksUri,
-    Cimd,
+    #[serde(rename = "v2")]
+    V2,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResolveRequest {
     pub api_version: ResolverApiVersion,
-    pub discovery: DiscoveryMechanism,
     pub agent_url: String,
     pub key_id: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct Ed25519Jwk {
-    kty: OkpKeyType,
-    crv: Ed25519Curve,
-    pub x: String,
+pub struct MlDsa44Jwk {
+    kty: KeyType,
+    alg: KeyAlgorithm,
+    #[serde(rename = "pub")]
+    pub public_key: String,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
-enum OkpKeyType {
-    #[serde(rename = "OKP")]
-    Okp,
+enum KeyType {
+    #[serde(rename = "AKP")]
+    Akp,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
-enum Ed25519Curve {
-    Ed25519,
+enum KeyAlgorithm {
+    #[serde(rename = "ML-DSA-44")]
+    MlDsa44,
 }
 
-impl Ed25519Jwk {
-    pub fn new(x: String) -> Self {
+impl MlDsa44Jwk {
+    pub fn new(public_key: String) -> Self {
         Self {
-            kty: OkpKeyType::Okp,
-            crv: Ed25519Curve::Ed25519,
-            x,
+            kty: KeyType::Akp,
+            alg: KeyAlgorithm::MlDsa44,
+            public_key,
         }
     }
 
-    /// Computes the RFC 7638 thumbprint without depending on a verifier crate.
+    /// RFC 9964 AKP thumbprint with lexicographic member ordering.
     pub fn b64_thumbprint(&self) -> String {
-        let canonical = format!(r#"{{"crv":"Ed25519","kty":"OKP","x":"{}"}}"#, self.x);
-        let digest = Sha256::digest(canonical.as_bytes());
-        URL_SAFE_NO_PAD.encode(digest)
+        let canonical = format!(
+            r#"{{"alg":"ML-DSA-44","kty":"AKP","pub":"{}"}}"#,
+            self.public_key
+        );
+        URL_SAFE_NO_PAD.encode(Sha256::digest(canonical.as_bytes()))
     }
 
     pub fn is_valid_public_key(&self) -> bool {
-        URL_SAFE_NO_PAD
-            .decode(&self.x)
-            .is_ok_and(|bytes| bytes.len() == 32)
+        self.public_key.len() == 1750
+            && URL_SAFE_NO_PAD
+                .decode(&self.public_key)
+                .is_ok_and(|bytes| bytes.len() == 1312)
     }
 }
 
@@ -92,7 +87,6 @@ pub enum DiscoveryUrlError {
     InvalidScheme,
     MissingHost,
     UserInfo,
-    DirectoryNotOrigin,
 }
 
 impl fmt::Display for DiscoveryUrlError {
@@ -103,19 +97,13 @@ impl fmt::Display for DiscoveryUrlError {
             Self::InvalidScheme => "agent URL must use HTTPS",
             Self::MissingHost => "agent URL must contain a host",
             Self::UserInfo => "agent URL must not contain user information",
-            Self::DirectoryNotOrigin => {
-                "directory discovery must be an origin without query or fragment"
-            }
         })
     }
 }
 
 impl Error for DiscoveryUrlError {}
 
-pub fn parse_discovery_target(
-    value: &str,
-    discovery: DiscoveryMechanism,
-) -> Result<DiscoveryTarget, DiscoveryUrlError> {
+pub fn parse_discovery_target(value: &str) -> Result<DiscoveryTarget, DiscoveryUrlError> {
     if value.len() > MAX_AGENT_URL_BYTES {
         return Err(DiscoveryUrlError::TooLong);
     }
@@ -128,12 +116,6 @@ pub fn parse_discovery_target(
     }
     if !url.username().is_empty() || url.password().is_some() {
         return Err(DiscoveryUrlError::UserInfo);
-    }
-    if matches!(discovery, DiscoveryMechanism::Directory) {
-        if !matches!(url.path(), "" | "/") || url.query().is_some() || url.fragment().is_some() {
-            return Err(DiscoveryUrlError::DirectoryNotOrigin);
-        }
-        url.set_path(DIRECTORY_PATH);
     }
     url.set_fragment(None);
     let mut normalized = url.clone();
@@ -238,7 +220,7 @@ fn hex_digit(value: u8) -> char {
 pub enum ResolveResponse {
     Resolved {
         normalized_identifier: String,
-        jwk: Ed25519Jwk,
+        jwk: MlDsa44Jwk,
     },
     KeyNotFound {
         normalized_identifier: String,
@@ -249,13 +231,12 @@ pub enum ResolveResponse {
 mod tests {
     use super::*;
 
-    const X: &str = "JrQLj5P_89iXES9-vFgrIy29clF9CC_oPPsw3c5D0bs";
+    const X: &str = include_str!("../../../tests/vectors/ml-dsa-44.pub");
 
     #[test]
     fn request_wire_format_is_exact() {
         let request = ResolveRequest {
-            api_version: ResolverApiVersion::V1,
-            discovery: DiscoveryMechanism::JwksUri,
+            api_version: ResolverApiVersion::V2,
             agent_url: "https://agent.example/keys?generation=2".into(),
             key_id: "thumbprint".into(),
         };
@@ -268,21 +249,33 @@ mod tests {
     #[test]
     fn unknown_resolver_api_version_is_rejected() {
         let request =
-            include_str!("../tests/wire/resolve-request.json").replace("\"v1\"", "\"v2\"");
+            include_str!("../tests/wire/resolve-request.json").replace("\"v2\"", "\"v1\"");
         assert!(serde_json::from_str::<ResolveRequest>(&request).is_err());
+    }
+
+    #[test]
+    fn response_rejects_incompatible_or_private_keys() {
+        let wire = include_str!("../tests/wire/resolve-resolved.json");
+        for invalid in [
+            wire.replace("AKP", "OKP"),
+            wire.replace("ML-DSA-44", "ML-DSA-65"),
+            wire.replace(r#""pub":"TEST_PUB""#, r#""pub":"TEST_PUB","priv":"seed""#),
+        ] {
+            assert!(serde_json::from_str::<ResolveResponse>(&invalid).is_err());
+        }
     }
 
     #[test]
     fn resolved_response_wire_format_is_exact() {
         let response = ResolveResponse::Resolved {
             normalized_identifier: "https://agent.example/keys".into(),
-            jwk: Ed25519Jwk::new(X.into()),
+            jwk: MlDsa44Jwk::new(X.into()),
         };
         assert_eq!(
             serde_json::to_string(&response).unwrap(),
             include_str!("../tests/wire/resolve-resolved.json")
                 .trim()
-                .replace("TEST_X", X),
+                .replace("TEST_PUB", X),
         );
     }
 
@@ -299,11 +292,8 @@ mod tests {
 
     #[test]
     fn discovery_queries_are_fetch_only() {
-        let target = parse_discovery_target(
-            "https://agent.example/keys?generation=2#fragment",
-            DiscoveryMechanism::JwksUri,
-        )
-        .unwrap();
+        let target =
+            parse_discovery_target("https://agent.example/keys?generation=2#fragment").unwrap();
         assert_eq!(
             target.fetch_url.as_str(),
             "https://agent.example/keys?generation=2"
@@ -313,11 +303,8 @@ mod tests {
 
     #[test]
     fn normalized_identifier_uses_url_case_and_default_port_rules() {
-        let target = parse_discovery_target(
-            "HTTPS://AGENT.EXAMPLE:443/keys?generation=2#fragment",
-            DiscoveryMechanism::JwksUri,
-        )
-        .unwrap();
+        let target =
+            parse_discovery_target("HTTPS://AGENT.EXAMPLE:443/keys?generation=2#fragment").unwrap();
         assert_eq!(
             target.fetch_url.as_str(),
             "https://agent.example/keys?generation=2"
@@ -327,11 +314,8 @@ mod tests {
 
     #[test]
     fn normalized_identifier_decodes_unreserved_path_escapes_and_removes_dot_segments() {
-        let target = parse_discovery_target(
-            "https://agent.example/keys/%7e/./current/../final",
-            DiscoveryMechanism::JwksUri,
-        )
-        .unwrap();
+        let target =
+            parse_discovery_target("https://agent.example/keys/%7e/./current/../final").unwrap();
         assert_eq!(
             target.normalized_identifier,
             "https://agent.example/keys/~/final"
@@ -340,11 +324,7 @@ mod tests {
 
     #[test]
     fn normalized_identifier_keeps_reserved_path_escapes() {
-        let target = parse_discovery_target(
-            "https://agent.example/keys/%2f",
-            DiscoveryMechanism::JwksUri,
-        )
-        .unwrap();
+        let target = parse_discovery_target("https://agent.example/keys/%2f").unwrap();
         assert_eq!(
             target.normalized_identifier,
             "https://agent.example/keys/%2F"
@@ -352,22 +332,30 @@ mod tests {
     }
 
     #[test]
-    fn directory_requires_an_origin() {
-        assert!(
-            parse_discovery_target("https://agent.example/keys", DiscoveryMechanism::Directory,)
-                .is_err()
+    fn origin_is_fetched_directly() {
+        assert_eq!(
+            parse_discovery_target("https://agent.example/")
+                .unwrap()
+                .fetch_url
+                .path(),
+            "/"
         );
-        let target =
-            parse_discovery_target("https://agent.example/", DiscoveryMechanism::Directory)
-                .unwrap();
-        assert_eq!(target.fetch_url.path(), DIRECTORY_PATH);
+    }
+    #[test]
+    fn public_key_requires_exact_encoded_size() {
+        for n in [1311, 1312, 1313] {
+            assert_eq!(
+                MlDsa44Jwk::new(URL_SAFE_NO_PAD.encode(vec![0; n])).is_valid_public_key(),
+                n == 1312
+            );
+        }
     }
 
     #[test]
     fn thumbprint_is_independent_of_verifier_dependency() {
         assert_eq!(
-            Ed25519Jwk::new(X.into()).b64_thumbprint(),
-            "poqkLGiymh_W0uP6PZFw-dvez3QJT5SolqXBCW38r0U"
+            MlDsa44Jwk::new(X.into()).b64_thumbprint(),
+            "WgrJwmEEBt10jxJoaK-kys5EEuKYY1LJpdci01GQZTg"
         );
     }
 }
