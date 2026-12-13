@@ -1,1 +1,1 @@
-{"api_version":"v1","discovery":"jwks_uri","agent_url":"https://agent.example/keys?generation=2","key_id":"thumbprint"}
+{"api_version":"v2","agent_url":"https://agent.example/keys?generation=2","key_id":"thumbprint"}

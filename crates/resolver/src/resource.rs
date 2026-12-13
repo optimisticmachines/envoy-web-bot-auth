@@ -1,26 +1,16 @@
-//! Resource wire representations and bounded JWKS or CIMD parsing.
+//! Resource wire representations and bounded JWKS parsing.
 
-use super::fetch::{FetchError, FetchErrorKind, ResourceKind, is_directory_url};
+use super::fetch::{FetchError, FetchErrorKind, is_directory_url};
 use serde::Deserialize;
 use url::Url;
-use web_bot_auth_protocol::{Ed25519Jwk, MAX_AGENT_URL_BYTES};
+use web_bot_auth_protocol::MlDsa44Jwk;
 
-#[derive(Clone, Debug)]
-pub(super) enum ParsedResource {
-    Jwks(Vec<ResourceKeyEntry>),
-    Cimd(CimdResource),
-}
+pub(super) type ParsedResource = Vec<ResourceKeyEntry>;
 
 #[derive(Clone, Debug)]
 pub(super) struct ResourceKeyEntry {
-    pub(super) jwk: Ed25519Jwk,
+    pub(super) jwk: MlDsa44Jwk,
     pub(super) kid: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct CimdResource {
-    pub(super) inline_jwks: Option<Vec<ResourceKeyEntry>>,
-    pub(super) jwks_uri: Option<Url>,
 }
 
 #[derive(Deserialize)]
@@ -32,60 +22,21 @@ struct FetchedJwks {
 struct FetchedJwk {
     kty: String,
     #[serde(default)]
-    crv: Option<String>,
+    alg: Option<String>,
     #[serde(default)]
     kid: Option<String>,
-    #[serde(default)]
-    x: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct FetchedCimd {
-    client_id: String,
-    #[serde(default)]
-    jwks: Option<FetchedJwks>,
-    #[serde(default)]
-    jwks_uri: Option<String>,
+    #[serde(rename = "pub")]
+    public_key: Option<String>,
 }
 
 pub(super) fn parse_resource(
-    kind: ResourceKind,
     fetched_url: &Url,
     body: &[u8],
     max_keys: usize,
 ) -> Result<ParsedResource, FetchError> {
-    match kind {
-        ResourceKind::Jwks => {
-            let jwks: FetchedJwks = serde_json::from_slice(body)
-                .map_err(|_| FetchError::new(FetchErrorKind::InvalidResource))?;
-            let directory = is_directory_url(fetched_url);
-            Ok(ParsedResource::Jwks(parse_keys(jwks, max_keys, directory)?))
-        }
-        ResourceKind::Cimd => {
-            let metadata: FetchedCimd = serde_json::from_slice(body)
-                .map_err(|_| FetchError::new(FetchErrorKind::InvalidResource))?;
-            if metadata.client_id != fetched_url.as_str() {
-                return Err(FetchError::new(FetchErrorKind::InvalidResource));
-            }
-            let (inline_jwks, jwks_uri) = match (metadata.jwks, metadata.jwks_uri) {
-                (Some(jwks), None) => (Some(parse_keys(jwks, max_keys, false)?), None),
-                (None, Some(uri)) => {
-                    if uri.len() > MAX_AGENT_URL_BYTES {
-                        return Err(FetchError::new(FetchErrorKind::InvalidResource));
-                    }
-                    let mut url = Url::parse(&uri)
-                        .map_err(|_| FetchError::new(FetchErrorKind::InvalidResource))?;
-                    url.set_fragment(None);
-                    (None, Some(url))
-                }
-                _ => return Err(FetchError::new(FetchErrorKind::InvalidResource)),
-            };
-            Ok(ParsedResource::Cimd(CimdResource {
-                inline_jwks,
-                jwks_uri,
-            }))
-        }
-    }
+    let jwks: FetchedJwks = serde_json::from_slice(body)
+        .map_err(|_| FetchError::new(FetchErrorKind::InvalidResource))?;
+    parse_keys(jwks, max_keys, is_directory_url(fetched_url))
 }
 
 fn parse_keys(
@@ -98,11 +49,11 @@ fn parse_keys(
     }
     jwks.keys
         .into_iter()
-        .filter(|key| key.kty == "OKP" && key.crv.as_deref() == Some("Ed25519"))
+        .filter(|key| key.kty == "AKP" && key.alg.as_deref() == Some("ML-DSA-44"))
         .map(|key| {
             let kid = key.kid;
-            let jwk = Ed25519Jwk::new(
-                key.x
+            let jwk = MlDsa44Jwk::new(
+                key.public_key
                     .ok_or_else(|| FetchError::new(FetchErrorKind::InvalidResource))?,
             );
             if !jwk.is_valid_public_key() {
@@ -124,12 +75,11 @@ fn parse_keys(
 mod tests {
     use super::*;
 
-    const X: &str = "JrQLj5P_89iXES9-vFgrIy29clF9CC_oPPsw3c5D0bs";
-    const THUMBPRINT: &str = "poqkLGiymh_W0uP6PZFw-dvez3QJT5SolqXBCW38r0U";
+    const X: &str = include_str!("../../../tests/vectors/ml-dsa-44.pub");
+    const THUMBPRINT: &str = "WgrJwmEEBt10jxJoaK-kys5EEuKYY1LJpdci01GQZTg";
 
-    fn parse(kind: ResourceKind, url: &str, body: &str) -> Result<ParsedResource, FetchError> {
+    fn parse(url: &str, body: &str) -> Result<ParsedResource, FetchError> {
         parse_resource(
-            kind,
             &Url::parse(url).expect("test URL is valid"),
             body.as_bytes(),
             8,
@@ -137,46 +87,35 @@ mod tests {
     }
 
     #[test]
-    fn cimd_requires_an_exact_client_id() {
-        let url = "https://agent.example/card?generation=2";
-        let valid = format!(r#"{{"client_id":"{url}","jwks_uri":"https://agent.example/jwks"}}"#);
-        assert!(matches!(
-            parse(ResourceKind::Cimd, url, &valid),
-            Ok(ParsedResource::Cimd(_))
-        ));
-
-        let missing = r#"{"jwks_uri":"https://agent.example/jwks"}"#;
-        assert_eq!(
-            parse(ResourceKind::Cimd, url, missing)
-                .expect_err("missing client_id must be rejected")
-                .kind,
-            FetchErrorKind::InvalidResource
+    fn ignores_other_algorithms_and_rejects_invalid_ml_dsa_keys() {
+        let url = "https://agent.example/keys";
+        assert!(
+            parse(url, r#"{"keys":[{"kty":"OKP","crv":"Ed25519","x":"old"}]}"#)
+                .unwrap()
+                .is_empty()
         );
-
-        let different =
-            r#"{"client_id":"https://agent.example/card","jwks_uri":"https://agent.example/jwks"}"#;
-        assert_eq!(
-            parse(ResourceKind::Cimd, url, different)
-                .expect_err("client_id comparison must be byte exact")
-                .kind,
-            FetchErrorKind::InvalidResource
+        assert!(
+            parse(
+                url,
+                r#"{"keys":[{"kty":"AKP","alg":"ML-DSA-44","pub":"AA"}]}"#
+            )
+            .is_err()
         );
+        assert!(parse(url, r#"{"jwks_uri":"https://other.example"}"#).is_err());
     }
 
     #[test]
     fn directory_kid_is_retained_and_must_be_the_thumbprint() {
         let url = "https://agent.example/.well-known/http-message-signatures-directory";
         let body = format!(
-            r#"{{"keys":[{{"kty":"OKP","crv":"Ed25519","kid":"{THUMBPRINT}","x":"{X}"}}]}}"#
+            r#"{{"keys":[{{"kty":"AKP","alg":"ML-DSA-44","kid":"{THUMBPRINT}","pub":"{X}"}}]}}"#
         );
-        let ParsedResource::Jwks(keys) = parse(ResourceKind::Jwks, url, &body).unwrap() else {
-            panic!("expected a JWK set");
-        };
+        let keys = parse(url, &body).unwrap();
         assert_eq!(keys[0].kid.as_deref(), Some(THUMBPRINT));
 
         let invalid = body.replace(THUMBPRINT, "operator-label");
         assert_eq!(
-            parse(ResourceKind::Jwks, url, &invalid)
+            parse(url, &invalid)
                 .expect_err("directory kid must match the key thumbprint")
                 .kind,
             FetchErrorKind::InvalidResource

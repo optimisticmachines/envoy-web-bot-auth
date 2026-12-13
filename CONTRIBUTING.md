@@ -34,13 +34,8 @@ is configured fail open, so an unavailable rate limit service must not turn a
 verified request into an outage. Run `make kind-composition-test` for these
 checks.
 
-The base module uses an image volume. Run `make kind-portability-test` with the
-init container overlay to check the fallback used before Kubernetes 1.35. To
-reproduce the Kubernetes 1.34 job locally, pass
-`KIND_NODE_IMAGE=kindest/node:v1.34.0`. The version relationship is recorded in
-`compatibility.toml`. This target builds the local `module-installer` image.
-The release workflow also publishes a `module-installer.oci.tar` archive for
-AMD64 and ARM64 images that can be imported into a registry.
+The Kind deployment mounts the module as an image volume and requires
+Kubernetes 1.35 or newer.
 
 ## Upgrading Envoy compatibility
 
@@ -57,9 +52,9 @@ together:
 - the pinned runtime image in `Dockerfile` and `examples/kind/resources.yaml`
 - `EG_VERSION` in `Makefile`
 
-Run `cargo test -p web-bot-auth-test-harness --test compatibility`, `make
-kind-test`, `make kind-portability-test`, and `make release-verify`. The
-compatibility test catches inconsistent pins. The Kind and release gates test
+Run `cargo test -p web-bot-auth-test-harness --test compatibility`,
+`make kind-test`, and `make release-verify`. The compatibility test catches
+inconsistent pins. The Kind and release gates test
 the deployment and that the module loads in the pinned Envoy runtime. The
 module release artifacts use the new Envoy version suffix, such as `envoy1.40`.
 
@@ -69,10 +64,10 @@ exception tests in the same change.
 
 `make release-verify` builds `linux/amd64` (AMD64) and `linux/arm64` (ARM64)
 release artifacts, emits Syft SPDX documents for each architecture for the
-module, module installer, and resolver, checks embedded Cargo dependency data,
-and records immutable digests. It needs Docker Buildx, Syft, Skopeo, and jq.
+module and resolver, checks embedded Cargo dependency data, and records
+immutable digests. It needs Docker Buildx, Syft, Skopeo, and jq.
 The Nix shell provides these tools.
 
 Publishing the GitHub Release triggers a separate workflow that copies the
-verified module, resolver, and module-installer OCI archives to GitHub Container
+verified module and resolver OCI archives to GitHub Container
 Registry and attaches build-provenance attestations.

@@ -2,7 +2,7 @@
 
 use crate::cache::{ResolutionCache, ResolutionCacheKey, cache_valid_for};
 use crate::candidate::VerificationCandidate;
-use crate::config::Settings;
+use crate::config::{DEFAULT_CLUSTER, ResolverSettings, Settings};
 use crate::policy::{
     Admission, InvalidKind, Reason, UnverifiedKind, VerificationResult, admission,
 };
@@ -12,6 +12,7 @@ use envoy_proxy_dynamic_modules_rust_sdk::{
     CatchUnwind, EnvoyBuffer, EnvoyCounterVecId, EnvoyHistogramVecId, EnvoyHttpFilter, HttpFilter,
     abi, envoy_log_error,
 };
+use std::cell::Cell;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use web_bot_auth_protocol::{
@@ -21,7 +22,7 @@ use web_bot_auth_protocol::{
 pub(crate) struct WebBotAuthFilter {
     settings: Arc<Settings>,
     cache: Option<Arc<ResolutionCache>>,
-    pending: Option<PendingVerification>,
+    pending: Cell<Option<PendingVerification>>,
     outcome_counter: Option<EnvoyCounterVecId>,
     cache_counter: Option<EnvoyCounterVecId>,
     duration_histogram: Option<EnvoyHistogramVecId>,
@@ -38,7 +39,7 @@ impl WebBotAuthFilter {
         Self {
             settings,
             cache,
-            pending: None,
+            pending: Cell::new(None),
             outcome_counter,
             cache_counter,
             duration_histogram,
@@ -102,7 +103,7 @@ impl WebBotAuthFilter {
         if let Admission::Reject { status, challenge } = decision {
             let challenge_headers: [(&str, &[u8]); 2] = [
                 ("content-type", b"text/plain; charset=utf-8"),
-                ("accept-signature", b"sig=(\"@method\" \"@authority\" \"@path\" \"signature-agent\";key=\"sig\");alg=\"ed25519\";tag=\"web-bot-auth\""),
+                ("accept-signature", b"sig=(\"@method\" \"@authority\" \"@path\" \"signature-agent\";key=\"sig\");alg=\"ml-dsa-44\";tag=\"web-bot-auth\""),
             ];
             let plain_headers: [(&str, &[u8]); 1] =
                 [("content-type", b"text/plain; charset=utf-8")];
@@ -157,7 +158,7 @@ where
     EHF: EnvoyHttpFilter,
 {
     fn on_request_headers(
-        &mut self,
+        &self,
         envoy_filter: &mut EHF,
         end_of_stream: bool,
     ) -> abi::envoy_dynamic_module_type_on_http_filter_request_headers_status {
@@ -256,10 +257,21 @@ where
                         return self.finish(envoy_filter, error.result());
                     }
                 };
+                // Bind before consulting the cache. A shared filter can serve routes
+                // with different backends for the same alias.
+                let Some(cluster) = resolver_cluster(envoy_filter, &self.settings.resolver) else {
+                    return self.finish(
+                        envoy_filter,
+                        VerificationResult::Unverified {
+                            kind: UnverifiedKind::Unavailable,
+                            reason: Reason::ResolverBinding,
+                        },
+                    );
+                };
                 let cache_key = self
                     .cache
                     .as_ref()
-                    .and_then(|_| ResolutionCacheKey::from_candidate(&candidate));
+                    .and_then(|_| ResolutionCacheKey::from_candidate(&cluster, &candidate));
                 if let (Some(cache), Some(key)) = (&self.cache, &cache_key) {
                     let lookup_started_at = Instant::now();
                     if let Some(response) = cache.get(key) {
@@ -293,8 +305,7 @@ where
                 }
                 let send_setup_started_at = Instant::now();
                 let resolver_request = ResolveRequest {
-                    api_version: ResolverApiVersion::V1,
-                    discovery: candidate.discovery,
+                    api_version: ResolverApiVersion::V2,
                     agent_url: candidate.signed_url.clone(),
                     key_id: candidate.key_id.clone(),
                 };
@@ -335,7 +346,7 @@ where
                 }
                 let headers: [(&str, &[u8]); 5] = [
                     (":method", b"POST"),
-                    (":path", b"/v1/resolve"),
+                    (":path", b"/v2/resolve"),
                     ("host", b"web-bot-auth-resolver"),
                     ("content-type", b"application/json"),
                     ("accept", b"application/json"),
@@ -344,7 +355,7 @@ where
                 // as observed by the filter, through its completion callback.
                 let callout_started_at = Instant::now();
                 let (result, callout_id) = envoy_filter.send_http_callout(
-                    &self.settings.resolver.cluster,
+                    &cluster,
                     &headers,
                     Some(&body),
                     self.settings.resolver.timeout_ms,
@@ -382,19 +393,19 @@ where
                     "success",
                     send_setup_started_at,
                 );
-                self.pending = Some(PendingVerification {
+                self.pending.set(Some(PendingVerification {
                     callout_id,
                     candidate,
                     cache_key,
                     callout_started_at,
-                });
+                }));
                 abi::envoy_dynamic_module_type_on_http_filter_request_headers_status::StopAllIterationAndWatermark
             }
         }
     }
 
     fn on_http_callout_done(
-        &mut self,
+        &self,
         envoy_filter: &mut EHF,
         callout_id: u64,
         result: abi::envoy_dynamic_module_type_http_callout_result,
@@ -507,4 +518,100 @@ where
     EHF: EnvoyHttpFilter,
 {
     Box::new(CatchUnwind::new(filter))
+}
+
+// Own route metadata before any subsequent Envoy callback can invalidate its buffer.
+fn resolver_cluster<EHF: EnvoyHttpFilter>(
+    envoy: &EHF,
+    settings: &ResolverSettings,
+) -> Option<String> {
+    match &settings.backend {
+        Some(alias) => {
+            let buffer = envoy.get_metadata_string(
+                abi::envoy_dynamic_module_type_metadata_source::Route,
+                "gateway.envoyproxy.io/extension-backends",
+                alias,
+            )?;
+            let cluster = std::str::from_utf8(buffer.as_slice()).ok()?;
+            (!cluster.is_empty()).then(|| cluster.to_owned())
+        }
+        None => Some(
+            settings
+                .cluster
+                .as_deref()
+                .unwrap_or(DEFAULT_CLUSTER)
+                .to_owned(),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use envoy_proxy_dynamic_modules_rust_sdk::MockEnvoyHttpFilter;
+
+    #[test]
+    fn fixed_clusters_do_not_require_route_metadata() {
+        let envoy = MockEnvoyHttpFilter::new();
+        let mut settings = ResolverSettings::default();
+        assert_eq!(
+            resolver_cluster(&envoy, &settings).as_deref(),
+            Some(DEFAULT_CLUSTER)
+        );
+        settings.cluster = Some("custom-cluster".into());
+        assert_eq!(
+            resolver_cluster(&envoy, &settings).as_deref(),
+            Some("custom-cluster")
+        );
+    }
+
+    #[test]
+    fn backend_bindings_are_resolved_for_each_request() {
+        let mut envoy = MockEnvoyHttpFilter::new();
+        let mut sequence = 0;
+        envoy
+            .expect_get_metadata_string()
+            .withf(|source, namespace, key| {
+                *source == abi::envoy_dynamic_module_type_metadata_source::Route
+                    && namespace == "gateway.envoyproxy.io/extension-backends"
+                    && key == "resolver"
+            })
+            .times(2)
+            .returning(move |_, _, _| {
+                sequence += 1;
+                Some(EnvoyBuffer::new(if sequence == 1 {
+                    b"cluster-a"
+                } else {
+                    b"cluster-b"
+                }))
+            });
+        let settings = ResolverSettings {
+            backend: Some("resolver".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            resolver_cluster(&envoy, &settings).as_deref(),
+            Some("cluster-a")
+        );
+        assert_eq!(
+            resolver_cluster(&envoy, &settings).as_deref(),
+            Some("cluster-b")
+        );
+    }
+
+    #[test]
+    fn missing_empty_or_invalid_bindings_do_not_fall_back() {
+        for value in [None, Some(&b""[..]), Some(&b"\xff"[..])] {
+            let mut envoy = MockEnvoyHttpFilter::new();
+            envoy
+                .expect_get_metadata_string()
+                .times(1)
+                .returning(move |_, _, _| value.map(EnvoyBuffer::new));
+            let settings = ResolverSettings {
+                backend: Some("resolver".into()),
+                ..Default::default()
+            };
+            assert!(resolver_cluster(&envoy, &settings).is_none());
+        }
+    }
 }

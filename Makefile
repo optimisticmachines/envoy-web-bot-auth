@@ -7,14 +7,13 @@ export KIND_KUBECONFIG
 MODULE_IMAGE ?= envoy-web-bot-auth-module:dev
 RESOLVER_IMAGE ?= envoy-web-bot-auth-resolver:dev
 FIXTURE_RESOLVER_IMAGE ?= envoy-web-bot-auth-resolver-fixtures:dev
-MODULE_INSTALLER_IMAGE ?= envoy-web-bot-auth-module-installer:dev
 RELEASE_DIR ?= $(CURDIR)/dist
 RELEASE_STAGING ?= $(CURDIR)/.release-staging
 RELEASE_VERSION ?= $(shell cargo metadata --no-deps --format-version 1 2>/dev/null | jq -r '.packages[] | select(.name == "envoy-web-bot-auth-module") | .version' | head -n1)
 RELEASE_TAG ?= v$(RELEASE_VERSION)
 RELEASE_REPOSITORY ?= $(or $(GITHUB_REPOSITORY),optimisticmachines/envoy-web-bot-auth)
 ENVOY_LINE ?= $(shell sed -n 's/^envoy_runtime = "distroless-v\([0-9][0-9]*\.[0-9][0-9]*\).*/envoy\1/p' compatibility.toml)
-EG_VERSION ?= v1.9.1
+EG_VERSION ?= v1.10.1
 EG_NAMESPACE ?= envoy-gateway-system
 GATEWAY_NAMESPACE ?= default
 GATEWAY_NAME ?= web-bot-auth
@@ -28,7 +27,7 @@ HELM = helm --kubeconfig '$(KIND_KUBECONFIG)'
 
 .DEFAULT_GOAL := help
 
-.PHONY: help check-tools check-buildx check-release-tools metadata-test test integration-test transport-test manifest-check cluster image fixture-image module-installer-image multiarch release-metadata release-archives release-manifest sbom release-verify release-artifacts-verify load-image load-fixture-image load-module-installer-image gateway up kind-up kind-apply kind-fixture-up kind-rate-limit-up kind-composition-apply clean-kind-artifacts kind-auth-test kind-composition-test kind-test kind-external-resolver-test kind-portability-test kind-status kind-logs kind-diagnostics kind-forward reload port-forward status down kind-down
+.PHONY: help check-tools check-buildx check-release-tools metadata-test test integration-test transport-test manifest-check cluster image fixture-image multiarch release-metadata release-archives release-manifest sbom release-verify release-artifacts-verify load-image load-fixture-image gateway up kind-up kind-apply kind-fixture-up kind-rate-limit-up kind-composition-apply clean-kind-artifacts kind-auth-test kind-composition-test kind-test kind-external-resolver-test kind-status kind-logs kind-diagnostics kind-forward reload port-forward status down kind-down
 
 help: ## Show available targets.
 	@awk 'BEGIN {FS = ":.*##"} /^[a-zA-Z_-]+:.*##/ {printf "%-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -66,6 +65,9 @@ transport-test: ## Run live TLS and explicit proxy tests.
 
 manifest-check: ## Render the Kubernetes reference configurations.
 	kubectl kustomize examples/kind >/dev/null
+	kubectl kustomize examples/kind/overlays/fixtures --load-restrictor=LoadRestrictionsNone >/dev/null
+	kubectl kustomize examples/kind/overlays/observe --load-restrictor=LoadRestrictionsNone >/dev/null
+	kubectl kustomize examples/kind/overlays/optional --load-restrictor=LoadRestrictionsNone >/dev/null
 	kubectl kustomize examples/kind/overlays/required --load-restrictor=LoadRestrictionsNone >/dev/null
 	kubectl kustomize examples/kind/overlays/external-resolver --load-restrictor=LoadRestrictionsNone >/dev/null
 	kubectl kustomize examples/kind/overlays/external-resolver-fixtures --load-restrictor=LoadRestrictionsNone >/dev/null
@@ -75,8 +77,6 @@ multiarch: check-buildx ## Build amd64/arm64 OCI archives without publishing.
 	mkdir --parents '$(RELEASE_DIR)'
 	docker buildx build --platform linux/amd64,linux/arm64 --target module-artifact \
 		--output 'type=oci,dest=$(RELEASE_DIR)/module.oci.tar' .
-	docker buildx build --platform linux/amd64,linux/arm64 --target module-installer \
-		--output 'type=oci,dest=$(RELEASE_DIR)/module-installer.oci.tar' .
 	docker buildx build --platform linux/amd64,linux/arm64 --target resolver \
 		--output 'type=oci,dest=$(RELEASE_DIR)/resolver.oci.tar' .
 
@@ -123,9 +123,8 @@ release-manifest: release-archives sbom ## Write the release asset manifest.
 		'envoy-web-bot-auth-module-$(RELEASE_VERSION)-$(ENVOY_LINE)-linux-arm64.tar.gz' \
 		'web-bot-auth-resolver-$(RELEASE_VERSION)-linux-amd64.tar.gz' \
 		'web-bot-auth-resolver-$(RELEASE_VERSION)-linux-arm64.tar.gz' \
-		module.oci.tar module-installer.oci.tar resolver.oci.tar \
+		module.oci.tar resolver.oci.tar \
 		module-amd64.spdx.json module-arm64.spdx.json \
-		module-installer-amd64.spdx.json module-installer-arm64.spdx.json \
 		resolver-amd64.spdx.json resolver-arm64.spdx.json compatibility.json \
 	); \
 	for asset in "$${assets[@]}"; do test -f '$(RELEASE_DIR)/'"$$asset"; done; \
@@ -144,8 +143,6 @@ release-manifest: release-archives sbom ## Write the release asset manifest.
 sbom: multiarch ## Generate SPDX JSON SBOMs for every OCI archive.
 	syft 'oci-archive:$(RELEASE_DIR)/module.oci.tar' --platform linux/amd64 --select-catalogers '+cargo-auditable-binary-cataloger' --output 'spdx-json=$(RELEASE_DIR)/module-amd64.spdx.json'
 	syft 'oci-archive:$(RELEASE_DIR)/module.oci.tar' --platform linux/arm64 --select-catalogers '+cargo-auditable-binary-cataloger' --output 'spdx-json=$(RELEASE_DIR)/module-arm64.spdx.json'
-	syft 'oci-archive:$(RELEASE_DIR)/module-installer.oci.tar' --platform linux/amd64 --select-catalogers '+cargo-auditable-binary-cataloger' --output 'spdx-json=$(RELEASE_DIR)/module-installer-amd64.spdx.json'
-	syft 'oci-archive:$(RELEASE_DIR)/module-installer.oci.tar' --platform linux/arm64 --select-catalogers '+cargo-auditable-binary-cataloger' --output 'spdx-json=$(RELEASE_DIR)/module-installer-arm64.spdx.json'
 	syft 'oci-archive:$(RELEASE_DIR)/resolver.oci.tar' --platform linux/amd64 --select-catalogers '+cargo-auditable-binary-cataloger' --output 'spdx-json=$(RELEASE_DIR)/resolver-amd64.spdx.json'
 	syft 'oci-archive:$(RELEASE_DIR)/resolver.oci.tar' --platform linux/arm64 --select-catalogers '+cargo-auditable-binary-cataloger' --output 'spdx-json=$(RELEASE_DIR)/resolver-arm64.spdx.json'
 
@@ -221,29 +218,28 @@ release-artifacts-verify: release-manifest ## Verify release artifacts after the
 		--arg tag '$(RELEASE_TAG)' \
 		--arg version '$(RELEASE_VERSION)' \
 		--arg envoy_line '$(ENVOY_LINE)' \
-		'.schema_version == 1 and .tag == $$tag and .version == $$version and .envoy_compatibility == $$envoy_line and (.assets | length) == 14' \
+		'.schema_version == 1 and .tag == $$tag and .version == $$version and .envoy_compatibility == $$envoy_line and (.assets | length) == 11' \
 		'$(RELEASE_DIR)/release-manifest.json' >/dev/null
 	@skopeo inspect --raw 'oci-archive:$(RELEASE_DIR)/module.oci.tar' | jq --exit-status '[.manifests[] | select(.platform.os == "linux" and (.platform.architecture == "amd64" or .platform.architecture == "arm64"))] | map(.platform.architecture) | sort == ["amd64", "arm64"]' >/dev/null
-	@skopeo inspect --raw 'oci-archive:$(RELEASE_DIR)/module-installer.oci.tar' | jq --exit-status '[.manifests[] | select(.platform.os == "linux" and (.platform.architecture == "amd64" or .platform.architecture == "arm64"))] | map(.platform.architecture) | sort == ["amd64", "arm64"]' >/dev/null
 	@skopeo inspect --raw 'oci-archive:$(RELEASE_DIR)/resolver.oci.tar' | jq --exit-status '[.manifests[] | select(.platform.os == "linux" and (.platform.architecture == "amd64" or .platform.architecture == "arm64"))] | map(.platform.architecture) | sort == ["amd64", "arm64"]' >/dev/null
 	@jq --exit-status '[.packages[] | select(.name == "envoy-web-bot-auth-module")] | length > 0' '$(RELEASE_DIR)/module-amd64.spdx.json' >/dev/null
 	@jq --exit-status '[.packages[] | select(.name == "envoy-web-bot-auth-module")] | length > 0' '$(RELEASE_DIR)/module-arm64.spdx.json' >/dev/null
-	@jq --exit-status '[.packages[] | select(.name == "envoy-web-bot-auth-module")] | length > 0' '$(RELEASE_DIR)/module-installer-amd64.spdx.json' >/dev/null
-	@jq --exit-status '[.packages[] | select(.name == "envoy-web-bot-auth-module")] | length > 0' '$(RELEASE_DIR)/module-installer-arm64.spdx.json' >/dev/null
 	@jq --exit-status '[.packages[] | select(.name == "web-bot-auth-resolver")] | length > 0' '$(RELEASE_DIR)/resolver-amd64.spdx.json' >/dev/null
 	@jq --exit-status '[.packages[] | select(.name == "web-bot-auth-resolver")] | length > 0' '$(RELEASE_DIR)/resolver-arm64.spdx.json' >/dev/null
-	(cd '$(RELEASE_DIR)' && sha256sum module.oci.tar module-installer.oci.tar resolver.oci.tar) \
+	(cd '$(RELEASE_DIR)' && sha256sum module.oci.tar resolver.oci.tar) \
 		> '$(RELEASE_DIR)/archive-checksums.sha256'
 	@set -euo pipefail; \
 	{ \
 		skopeo inspect --raw 'oci-archive:$(RELEASE_DIR)/module.oci.tar' | sha256sum | sed 's/  -$$/  module.oci.index.json/'; \
-		skopeo inspect --raw 'oci-archive:$(RELEASE_DIR)/module-installer.oci.tar' | sha256sum | sed 's/  -$$/  module-installer.oci.index.json/'; \
 		skopeo inspect --raw 'oci-archive:$(RELEASE_DIR)/resolver.oci.tar' | sha256sum | sed 's/  -$$/  resolver.oci.index.json/'; \
 	} > '$(RELEASE_DIR)/oci-index-digests.sha256'
-	@test "$$(wc -l < '$(RELEASE_DIR)/oci-index-digests.sha256')" -eq 3
+	@test "$$(wc -l < '$(RELEASE_DIR)/oci-index-digests.sha256')" -eq 2
 	@awk 'NF != 2 || length($$1) != 64 { exit 1 }' '$(RELEASE_DIR)/oci-index-digests.sha256'
 	@set -euo pipefail; \
-	(cd '$(RELEASE_DIR)' && find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | sort | xargs sha256sum) \
+	(cd '$(RELEASE_DIR)' && \
+		{ jq -r '.assets[].name' release-manifest.json; \
+			printf '%s\n' release-manifest.json archive-checksums.sha256 oci-index-digests.sha256; \
+		} | sort | xargs sha256sum) \
 		> '$(RELEASE_DIR)/SHA256SUMS'
 
 cluster: check-tools ## Create the local kind cluster if it does not already exist.
@@ -262,23 +258,22 @@ image: check-tools ## Build the module OCI artifact and resolver sidecar image.
 fixture-image: check-tools ## Build the feature-gated resolver used only by kind scenarios.
 	docker build --target resolver-kind-fixtures --tag '$(FIXTURE_RESOLVER_IMAGE)' .
 
-module-installer-image: check-tools ## Build the init-container module loader used by compatibility tests.
-	docker build --target module-installer --tag '$(MODULE_INSTALLER_IMAGE)' .
-
 load-image: cluster image ## Load the local Envoy image into kind.
 	kind load docker-image --name '$(CLUSTER_NAME)' '$(MODULE_IMAGE)' '$(RESOLVER_IMAGE)'
 
 load-fixture-image: cluster fixture-image ## Load the feature-gated fixture resolver into kind.
 	kind load docker-image --name '$(CLUSTER_NAME)' '$(FIXTURE_RESOLVER_IMAGE)'
 
-load-module-installer-image: cluster module-installer-image ## Load the init-container module loader into kind.
-	kind load docker-image --name '$(CLUSTER_NAME)' '$(MODULE_INSTALLER_IMAGE)'
-
-gateway: load-image ## Install or upgrade Envoy Gateway
+gateway: load-image ## Install or upgrade Envoy Gateway and its CRDs.
+	# Helm 4 can print OCI pull metadata before the YAML documents.
+	$(HELM) show crds oci://docker.io/envoyproxy/gateway-helm --version '$(EG_VERSION)' \
+		| sed -n '/^---/,$$p' | $(KUBECTL) apply --server-side --filename -
 	$(HELM) upgrade --install envoy-gateway oci://docker.io/envoyproxy/gateway-helm \
 		--version '$(EG_VERSION)' \
 		--namespace '$(EG_NAMESPACE)' \
 		--create-namespace \
+		--set config.envoyGateway.extensionApis.enableExtensionBackends=true \
+		--set config.envoyGateway.extensionApis.enableBackend=true \
 		--wait \
 		--timeout 5m
 	$(KUBECTL) rollout status deployment/envoy-gateway --namespace '$(EG_NAMESPACE)' --timeout=5m
@@ -337,6 +332,7 @@ kind-test: kind-apply ## Run all kind scenarios and keep the cluster for inspect
 	cargo test --locked -p web-bot-auth-test-harness --features kind-fixtures --test kind_e2e -- --ignored --nocapture --test-threads=1 rotation_replaces_removed_keys
 	cargo test --locked -p web-bot-auth-test-harness --features kind-fixtures --test kind_e2e -- --ignored --nocapture --test-threads=1 resolver_sidecar_restart_recovers
 	$(MAKE) kind-composition-test
+	cargo test --locked -p web-bot-auth-test-harness --features kind-fixtures --test kind_e2e -- --ignored --nocapture --test-threads=1 extension_backend_bindings_follow_policy_updates
 
 kind-external-resolver-test: kind-up load-fixture-image ## Verify the resolver Service topology.
 	$(MAKE) clean-kind-artifacts
@@ -345,12 +341,6 @@ kind-external-resolver-test: kind-up load-fixture-image ## Verify the resolver S
 	$(KUBECTL) rollout status deployment --namespace '$(EG_NAMESPACE)' \
 		--selector '$(ENVOY_SERVICE_SELECTOR)' --timeout=5m
 	cargo test --locked -p web-bot-auth-test-harness --features kind-fixtures --test kind_e2e -- --ignored --nocapture --test-threads=1 external_resolver_service_verifies_request
-
-kind-portability-test: kind-up load-fixture-image load-module-installer-image ## Run the module loading compatibility scenario.
-	kubectl kustomize examples/kind/overlays/init-container --load-restrictor=LoadRestrictionsNone | $(KUBECTL) apply --filename -
-	$(KUBECTL) rollout status deployment --namespace '$(EG_NAMESPACE)' \
-		--selector '$(ENVOY_SERVICE_SELECTOR)' --timeout=5m
-	cargo test --locked -p web-bot-auth-test-harness --features kind-fixtures --test kind_e2e -- --ignored --nocapture --test-threads=1 init_container_module_loading
 
 kind-status: check-tools ## Show the persistent kind resources and resolver pods.
 	$(KUBECTL) get pods,service --all-namespaces

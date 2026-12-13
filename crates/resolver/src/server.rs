@@ -21,7 +21,7 @@ struct AppState {
 
 pub fn router(resolver: ResolverService) -> Router {
     Router::new()
-        .route("/v1/resolve", post(resolve))
+        .route("/v2/resolve", post(resolve))
         .route("/healthz", get(health))
         .layer(DefaultBodyLimit::max(resolver.inbound_body_limit()))
         .with_state(AppState { resolver })

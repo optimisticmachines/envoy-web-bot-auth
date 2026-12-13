@@ -1,4 +1,4 @@
-//! Envoy dynamic HTTP module for Web Bot Auth verification with Ed25519.
+//! Envoy dynamic HTTP module for Web Bot Auth verification with ML-DSA-44.
 //!
 //! Request capture and protocol parsing are kept separate from the Envoy ABI
 //! adapter so the trust decisions remain testable without an Envoy process.
@@ -585,7 +585,7 @@ mod tests {
             path: "/robots.txt".into(),
             query: "".into(),
             signature: vec!["sig1=:AA==:".into()],
-            signature_input: vec![r#"sig1=("@method" "@authority" "@path" "signature-agent";key="sig1");created=1735689600;expires=1735693200;keyid="test-key";alg="ed25519";tag="web-bot-auth""#.into()],
+            signature_input: vec![r#"sig1=("@method" "@authority" "@path" "signature-agent";key="sig1");created=1735689600;expires=1735693200;keyid="test-key";alg="ml-dsa-44";tag="web-bot-auth""#.into()],
             signature_agent: vec![r#"sig1="https://agent.example/.well-known/http-message-signatures-directory""#.into()],
         };
 
@@ -594,7 +594,7 @@ mod tests {
         assert_eq!(verifier.get_parsed_label().label.as_str(), "sig1");
         assert_eq!(
             verifier.get_signature_agents(),
-            &[SignatureAgentLink::External(
+            &[SignatureAgentLink::JwksUri(
                 "https://agent.example/.well-known/http-message-signatures-directory".into(),
             )],
         );

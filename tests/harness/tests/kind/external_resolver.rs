@@ -1,6 +1,9 @@
 //! Resolver Service topology check.
 
-use super::{EG_NAMESPACE, gateway_pods, kubectl, signed_status, start_forward, wait_until};
+use super::{
+    EG_NAMESPACE, Mode, gateway_pods, kubectl, scenario::RequestCase, signed_status_checked,
+    start_forward, status, wait_until,
+};
 use std::time::Duration;
 
 const PRIVATE_KEY: &str = "tests/harness/tests/kind/keys/agent-a.private.json";
@@ -34,5 +37,39 @@ async fn external_resolver_service_verifies_request() -> Result<(), String> {
     )?;
 
     let forward = start_forward().await?;
-    signed_status(forward.port(), 200, PRIVATE_KEY, &[])
+    let port = forward.port();
+    let unsigned = status(port, &[]).await?;
+    let challenge = unsigned
+        .headers()
+        .get("accept-signature")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    if unsigned.status().as_u16() != 403 || !challenge.contains(r#"alg="ml-dsa-44""#) {
+        return Err("missing_ml_dsa_challenge".into());
+    }
+    let legacy_input = concat!(
+        r#"sig=("@authority" "signature-agent";key="sig");"#,
+        r#"keyid="test";alg="ed25519";tag="web-bot-auth""#,
+    );
+    let legacy = status(
+        port,
+        &[
+            ("signature", "sig=:AA==:"),
+            ("signature-input", legacy_input),
+            (
+                "signature-agent",
+                r#"sig="https://fixture.web-bot-auth.test/keys""#,
+            ),
+        ],
+    )
+    .await?;
+    if legacy.status().as_u16() != 403 {
+        return Err("unexpected_ed25519_status".into());
+    }
+    signed_status_checked(
+        port,
+        RequestCase::Verified.expected(Mode::Required),
+        PRIVATE_KEY,
+        &[],
+    )
 }

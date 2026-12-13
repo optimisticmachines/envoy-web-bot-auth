@@ -10,24 +10,34 @@ patches:
       kind: EnvoyProxy
       name: web-bot-auth
     patch: |-
-      - op: replace
-        path: /spec/bootstrap/jsonPatches/0/value
-        value:
-          name: web-bot-auth-key-resolver
-          connect_timeout: 2s
-          type: STRICT_DNS
-          load_assignment:
-            cluster_name: web-bot-auth-key-resolver
-            endpoints:
-              - lb_endpoints:
-                  - endpoint:
-                      address:
-                        socket_address:
-                          address: web-bot-auth-resolver.default.svc.cluster.local
-                          port_value: 8081
       - op: remove
         path: /spec/provider/kubernetes/envoyDeployment/pod/volumes/1
       - op: remove
         path: /spec/provider/kubernetes/envoyDeployment/container/volumeMounts/1
       - op: remove
         path: /spec/provider/kubernetes/envoyDeployment/patch
+  - target:
+      group: gateway.envoyproxy.io
+      version: v1alpha1
+      kind: Backend
+      name: web-bot-auth-key-resolver
+    patch: |-
+      $patch: delete
+      apiVersion: gateway.envoyproxy.io/v1alpha1
+      kind: Backend
+      metadata:
+        name: web-bot-auth-key-resolver
+        namespace: default
+  - target:
+      group: gateway.envoyproxy.io
+      version: v1alpha1
+      kind: EnvoyExtensionPolicy
+      name: web-bot-auth
+    patch: |-
+      - op: replace
+        path: /spec/backends/0/backendRef
+        value:
+          group: ""
+          kind: Service
+          name: web-bot-auth-resolver
+          port: 8081

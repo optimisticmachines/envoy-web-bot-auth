@@ -8,7 +8,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use clap::Parser;
 use indexmap::IndexMap;
 use serde::Deserialize;
-use sfv::SerializeValue;
+use sfv::FieldType;
 use std::{fs, time::Duration};
 use url::Url;
 use web_bot_auth::{
@@ -27,14 +27,15 @@ struct Args {
     /// Gateway URL whose request components will be signed.
     #[arg(long)]
     url: Url,
-    /// Test only private JWK containing Ed25519 key material.
+    /// Test only private JWK containing ML-DSA-44 key material.
     #[arg(long)]
     key: std::path::PathBuf,
     /// Signature Agent identifier. It must match one of the fixture resolver hosts.
-    #[arg(long, default_value = "https://fixture.web-bot-auth.test")]
+    #[arg(
+        long,
+        default_value = "https://fixture.web-bot-auth.test/.well-known/http-message-signatures-directory"
+    )]
     agent: String,
-    #[arg(long, value_enum, default_value_t = DiscoveryArg::Directory)]
-    discovery: DiscoveryArg,
     /// Use a distinct key ID to exercise the authoritative missing key path.
     #[arg(long)]
     key_id: Option<String>,
@@ -61,30 +62,15 @@ struct Args {
     expired: bool,
 }
 
-#[derive(Clone, Copy, Debug, clap::ValueEnum)]
-pub enum DiscoveryArg {
-    Directory,
-    JwksUri,
-    Cimd,
-}
-
-impl DiscoveryArg {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Directory => "directory",
-            Self::JwksUri => "jwks_uri",
-            Self::Cimd => "cimd",
-        }
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PrivateJwk {
     kty: String,
-    crv: String,
-    x: String,
-    d: String,
+    alg: String,
+    #[serde(rename = "pub")]
+    pub_key: String,
+    #[serde(rename = "priv")]
+    seed: String,
     #[serde(rename = "use")]
     _use: Option<String>,
     #[serde(rename = "comment")]
@@ -135,9 +121,11 @@ impl UnsignedMessage for SigningRequest {
 }
 
 fn signature_agent_member(value: &str, label: &str) -> Option<String> {
-    let dictionary = sfv::Parser::new(value).parse_dictionary().ok()?;
+    let dictionary = sfv::Parser::new(value)
+        .parse_dictionary::<sfv::Dictionary>()
+        .ok()?;
     match dictionary.get(label)? {
-        sfv::ListEntry::Item(item) => Some(item.serialize_value()),
+        sfv::ListEntry::Item(item) => Some(item.serialize()),
         sfv::ListEntry::InnerList(_) => None,
     }
 }
@@ -148,27 +136,23 @@ async fn main() -> Result<(), String> {
     let jwk: PrivateJwk =
         serde_json::from_slice(&fs::read(&args.key).map_err(|_| "cannot read test private JWK")?)
             .map_err(|_| "invalid test private JWK")?;
-    if jwk.kty != "OKP" || jwk.crv != "Ed25519" {
-        return Err("test private JWK must be an Ed25519 OKP key".into());
+    if jwk.kty != "AKP" || jwk.alg != "ML-DSA-44" {
+        return Err("test private JWK must be an ML-DSA-44 AKP key".into());
     }
     let private_key: [u8; 32] = URL_SAFE_NO_PAD
-        .decode(jwk.d)
-        .map_err(|_| "test private JWK has invalid base64url d")?
+        .decode(jwk.seed)
+        .map_err(|_| "test private JWK has invalid base64url seed")?
         .try_into()
-        .map_err(|_| "test private JWK d must be 32 bytes")?;
+        .map_err(|_| "test private JWK seed must be 32 bytes")?;
     let key_id = args.key_id.unwrap_or_else(|| {
-        Thumbprintable::OKP {
-            crv: "Ed25519".into(),
-            x: jwk.x,
+        Thumbprintable::AKP {
+            alg: "ML-DSA-44".into(),
+            pub_key: jwk.pub_key,
         }
         .b64_thumbprint()
     });
     let authority = authority(&args.url)?;
-    let signature_agent = format!(
-        r#"{SIGNATURE_LABEL}="{}";type={}"#,
-        args.agent,
-        args.discovery.as_str()
-    );
+    let signature_agent = format!(r#"{SIGNATURE_LABEL}="{}""#, args.agent);
     let mut request = SigningRequest {
         method: "GET".into(),
         authority,
@@ -191,33 +175,12 @@ async fn main() -> Result<(), String> {
         } else {
             Duration::from_secs(30)
         },
-        Algorithm::Ed25519,
+        Algorithm::MlDsa44,
         &private_key,
     )
     .map_err(|_| "could not generate Web Bot Auth signature")?;
     if args.tamper {
         tamper_signature(&mut request.signature)?;
-    }
-
-    let dictionary = sfv::Parser::new(&request.signature_agent)
-        .parse_dictionary()
-        .map_err(|_| "generated Signature-Agent is not a dictionary")?;
-    let item = match dictionary
-        .get(SIGNATURE_LABEL)
-        .ok_or("generated Signature-Agent has no signature label")?
-    {
-        sfv::ListEntry::Item(item) => item,
-        sfv::ListEntry::InnerList(_) => {
-            return Err("generated Signature-Agent label is not an item".into());
-        }
-    };
-    if item
-        .params
-        .get("type")
-        .and_then(|value| value.as_token())
-        .is_none()
-    {
-        return Err("generated discovery type is not a token".into());
     }
 
     if let Some(expected) = args.expect_status {
@@ -378,21 +341,21 @@ mod tests {
         let private: PrivateJwk =
             serde_json::from_str(include_str!("keys/agent-a.private.json")).unwrap();
         let key: [u8; 32] = URL_SAFE_NO_PAD
-            .decode(private.d)
+            .decode(private.seed)
             .unwrap()
             .try_into()
             .unwrap();
-        let public = URL_SAFE_NO_PAD.decode(&private.x).unwrap();
-        let key_id = Thumbprintable::OKP {
-            crv: private.crv,
-            x: private.x,
+        let public = URL_SAFE_NO_PAD.decode(&private.pub_key).unwrap();
+        let key_id = Thumbprintable::AKP {
+            alg: private.alg,
+            pub_key: private.pub_key,
         }
         .b64_thumbprint();
         let mut request = SigningRequest {
             method: "GET".into(),
             authority: "gateway.test".into(),
             path: "/robots.txt".into(),
-            signature_agent: r#"sig="https://fixture.web-bot-auth.test";type=directory"#.into(),
+            signature_agent: r#"sig="https://fixture.web-bot-auth.test/.well-known/http-message-signatures-directory""#.into(),
             signature_input: String::new(),
             signature: String::new(),
         };
@@ -404,27 +367,21 @@ mod tests {
         .generate_signature_headers_content(
             &mut request,
             Duration::from_secs(30),
-            Algorithm::Ed25519,
+            Algorithm::MlDsa44,
             &key,
         )
         .unwrap();
         let dictionary = sfv::Parser::new(&request.signature_agent)
-            .parse_dictionary()
+            .parse_dictionary::<sfv::Dictionary>()
             .unwrap();
         let item = match dictionary.get("sig").unwrap() {
             sfv::ListEntry::Item(item) => item,
             sfv::ListEntry::InnerList(_) => panic!("fixture label must be an item"),
         };
-        assert_eq!(
-            item.params
-                .get("type")
-                .and_then(|value| value.as_token())
-                .map(|value| value.as_str()),
-            Some("directory")
-        );
+        assert!(item.params.is_empty());
         let verifier = WebBotAuthVerifier::parse(&request).unwrap();
         let mut keyring = KeyRing::default();
-        keyring.import_raw(key_id, Algorithm::Ed25519, public);
+        keyring.import_raw(key_id, Algorithm::MlDsa44, public);
         verifier.verify(&keyring, None).unwrap();
         assert!(
             request

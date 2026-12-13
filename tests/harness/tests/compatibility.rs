@@ -37,21 +37,14 @@ fn envoy_runtime_and_sdk_pins_are_consistent() {
 }
 
 #[test]
-fn compatibility_record_documents_both_module_loading_paths() {
+fn compatibility_record_matches_the_module_image_volume() {
     let record = repository_file("compatibility.toml");
     assert_eq!(
         record_value(&record, "kubernetes_image_volume_minimum"),
         "1.35"
     );
-    assert_eq!(
-        record_value(&record, "kubernetes_init_container_fallback"),
-        "1.34"
-    );
     let base = repository_file("examples/kind/resources.yaml");
     assert!(base.contains("name: web-bot-auth-module\n              image:"));
-    let fallback = repository_file("examples/kind/overlays/init-container/kustomization.yaml");
-    assert!(fallback.contains("initContainers"));
-    assert!(fallback.contains("emptyDir: {}"));
 }
 
 #[test]
@@ -59,9 +52,9 @@ fn workspace_packages_keep_protocol_and_artifact_boundaries_explicit() {
     let record = repository_file("compatibility.toml");
     assert_eq!(
         record_value(&record, "protocol_revision"),
-        "draft-ietf-webbotauth-httpsig-protocol-00"
+        "draft-ietf-webbotauth-httpsig-protocol-01"
     );
-    assert_eq!(record_value(&record, "protocol_published"), "2026-09-01");
+    assert_eq!(record_value(&record, "protocol_published"), "2026-10-29");
     assert_eq!(record_value(&record, "rust_toolchain"), "1.97.1");
     assert_eq!(
         record_value(&record, "module_target"),

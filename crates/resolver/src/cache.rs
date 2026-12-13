@@ -1,7 +1,7 @@
 //! Cache policy, refresh coalescing, and atomic representation publication.
 
 use super::{
-    fetch::{FetchError, FetchErrorKind, FetchResponse, ResourceKind},
+    fetch::{FetchError, FetchErrorKind, FetchResponse},
     loader::ResourceLoader,
     metrics::Metrics,
     resource::{ParsedResource, parse_resource},
@@ -20,7 +20,6 @@ const MAX_FRESHNESS: Duration = Duration::from_secs(24 * 60 * 60);
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(super) struct ResourceKey {
     pub(super) url: Url,
-    pub(super) kind: ResourceKind,
 }
 
 #[derive(Clone, Debug)]
@@ -216,7 +215,7 @@ pub(super) fn representation_from_response(
             ..CacheOptions::default()
         },
     );
-    let resource = parse_resource(key.kind, &key.url, &response.body, max_keys)?;
+    let resource = parse_resource(&key.url, &response.body, max_keys)?;
     let fresh_for = policy.time_to_live(now).min(MAX_FRESHNESS);
     let stale_if_error = parse_stale_if_error(response_meta.headers());
     Ok(Arc::new(Representation {
@@ -233,7 +232,7 @@ pub(super) fn cache_request(key: &ResourceKey) -> Result<Request<()>, FetchError
     Request::builder()
         .method(http::Method::GET)
         .uri(key.url.as_str())
-        .header(http::header::ACCEPT, key.kind.accept(&key.url))
+        .header(http::header::ACCEPT, super::fetch::accept(&key.url))
         .header(http::header::ACCEPT_ENCODING, "identity")
         .body(())
         .map_err(|_| FetchError::new(FetchErrorKind::InvalidResource))

@@ -11,8 +11,8 @@ use std::{
 use tokio::sync::Notify;
 use tower::ServiceExt;
 use web_bot_auth_protocol::{
-    CACHE_VALID_FOR_HEADER, DiscoveryMechanism, Ed25519Jwk, MAX_RESOLVE_BODY_BYTES, ResolveRequest,
-    ResolveResponse, ResolverApiVersion,
+    CACHE_VALID_FOR_HEADER, MAX_RESOLVE_BODY_BYTES, MlDsa44Jwk, ResolveRequest, ResolveResponse,
+    ResolverApiVersion,
 };
 use web_bot_auth_resolver::{
     DestinationPolicy, DnsResolver, FetchError, FetchErrorKind, FetchRequest, FetchResponse,
@@ -47,7 +47,7 @@ impl HttpFetcher for FixtureHttp {
         );
         let body = if request.url.query() == Some("generation=2") {
             format!(
-                r#"{{"keys":[{{"kty":"OKP","crv":"Ed25519","x":"{}"}}]}}"#,
+                r#"{{"keys":[{{"kty":"AKP","alg":"ML-DSA-44","pub":"{}"}}]}}"#,
                 TEST_X
             )
         } else {
@@ -61,12 +61,11 @@ impl HttpFetcher for FixtureHttp {
     }
 }
 
-const TEST_X: &str = "JrQLj5P_89iXES9-vFgrIy29clF9CC_oPPsw3c5D0bs";
+const TEST_X: &str = include_str!("../../../tests/vectors/ml-dsa-44.pub");
 
 fn request(agent_url: &str, key_id: &str) -> ResolveRequest {
     ResolveRequest {
-        api_version: ResolverApiVersion::V1,
-        discovery: DiscoveryMechanism::JwksUri,
+        api_version: ResolverApiVersion::V2,
         agent_url: agent_url.to_owned(),
         key_id: key_id.to_owned(),
     }
@@ -82,7 +81,7 @@ async fn post(router: &Router, body: Vec<u8>) -> Response {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/v1/resolve")
+                .uri("/v2/resolve")
                 .header("content-type", "application/json")
                 .body(Body::from(body))
                 .expect("test request builds"),
@@ -143,37 +142,6 @@ impl HttpFetcher for MalformedResourceHttp {
     }
 }
 
-struct CimdHttp {
-    calls: Arc<AtomicUsize>,
-}
-
-#[async_trait]
-impl HttpFetcher for CimdHttp {
-    async fn fetch(&self, request: FetchRequest) -> Result<FetchResponse, FetchError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        let (content_type, body) = match request.kind {
-            web_bot_auth_resolver::ResourceKind::Cimd => (
-                "application/json",
-                format!(
-                    r#"{{"client_id":"{}","jwks_uri":"https://keys.example/jwks"}}"#,
-                    request.url
-                )
-                .into_bytes(),
-            ),
-            web_bot_auth_resolver::ResourceKind::Jwks => (
-                "application/jwk-set+json",
-                format!(r#"{{"keys":[{{"kty":"OKP","crv":"Ed25519","x":"{TEST_X}"}}]}}"#)
-                    .into_bytes(),
-            ),
-        };
-        Ok(FetchResponse {
-            status: StatusCode::OK,
-            headers: response_headers(content_type),
-            body,
-        })
-    }
-}
-
 struct BlockingHttp {
     started: Arc<Notify>,
     release: Arc<Notify>,
@@ -187,7 +155,7 @@ impl HttpFetcher for BlockingHttp {
         Ok(FetchResponse {
             status: StatusCode::OK,
             headers: response_headers("application/jwk-set+json"),
-            body: format!(r#"{{"keys":[{{"kty":"OKP","crv":"Ed25519","x":"{TEST_X}"}}]}}"#)
+            body: format!(r#"{{"keys":[{{"kty":"AKP","alg":"ML-DSA-44","pub":"{TEST_X}"}}]}}"#)
                 .into_bytes(),
         })
     }
@@ -203,7 +171,7 @@ async fn real_http_router_preserves_query_for_fetch_and_not_identity() {
         Limits::default(),
     );
     let router = web_bot_auth_resolver::server::router(resolver);
-    let jwk = Ed25519Jwk::new(TEST_X.to_owned());
+    let jwk = MlDsa44Jwk::new(TEST_X.to_owned());
     let response = post(
         &router,
         request_body(&request(
@@ -244,8 +212,7 @@ async fn real_http_router_maps_malformed_json_and_request_to_bad_request() {
         StatusCode::BAD_REQUEST
     );
     let invalid = request_body(&ResolveRequest {
-        api_version: ResolverApiVersion::V1,
-        discovery: DiscoveryMechanism::JwksUri,
+        api_version: ResolverApiVersion::V2,
         agent_url: "http://agent.example/keys".to_owned(),
         key_id: "key".to_owned(),
     });
@@ -323,29 +290,6 @@ async fn real_http_router_returns_missing_key_and_reuses_a_fresh_cache() {
     let parsed: ResolveResponse = serde_json::from_slice(&first_body).unwrap();
     assert!(matches!(parsed, ResolveResponse::KeyNotFound { .. }));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-}
-
-#[tokio::test]
-async fn real_http_router_limits_cimd_to_metadata_and_one_key_fetch() {
-    let calls = Arc::new(AtomicUsize::new(0));
-    let router = web_bot_auth_resolver::server::router(resolver(
-        Arc::new(CimdHttp {
-            calls: Arc::clone(&calls),
-        }),
-        web_bot_auth_resolver::Limits::default(),
-    ));
-    let jwk = Ed25519Jwk::new(TEST_X.to_owned());
-    let body = request_body(&ResolveRequest {
-        api_version: ResolverApiVersion::V1,
-        discovery: DiscoveryMechanism::Cimd,
-        agent_url: "https://agent.example/metadata".to_owned(),
-        key_id: jwk.b64_thumbprint(),
-    });
-    let response = post(&router, body.clone()).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let response = post(&router, body).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]

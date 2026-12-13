@@ -25,7 +25,6 @@ jobs:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
       RESOLVER_IMAGE: ghcr.io/${{ github.repository_owner }}/envoy-web-bot-auth-resolver
       MODULE_IMAGE: ghcr.io/${{ github.repository_owner }}/envoy-web-bot-auth-module
-      MODULE_INSTALLER_IMAGE: ghcr.io/${{ github.repository_owner }}/envoy-web-bot-auth-module-installer
 
     steps:
       - name: Install OCI tooling
@@ -37,12 +36,11 @@ jobs:
           mkdir dist
           gh release download "$RELEASE_TAG" \
             --pattern module.oci.tar \
-            --pattern module-installer.oci.tar \
             --pattern resolver.oci.tar \
             --pattern SHA256SUMS \
             --dir dist
           cd dist
-          grep --extended-regexp '  (module|module-installer|resolver)\.oci\.tar$' SHA256SUMS \
+          grep --extended-regexp '  (module|resolver)\.oci\.tar$' SHA256SUMS \
             | sha256sum --check
       - name: Log in to GitHub Container Registry
         env:
@@ -62,7 +60,6 @@ jobs:
           }
           push_archive resolver.oci.tar "$RESOLVER_IMAGE" resolver_digest
           push_archive module.oci.tar "$MODULE_IMAGE" module_digest
-          push_archive module-installer.oci.tar "$MODULE_INSTALLER_IMAGE" module_installer_digest
       - name: Attest resolver image provenance
         uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
         with:
@@ -73,17 +70,11 @@ jobs:
         with:
           subject-name: ${{ env.MODULE_IMAGE }}
           subject-digest: ${{ steps.push.outputs.module_digest }}
-      - name: Attest module installer image provenance
-        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
-        with:
-          subject-name: ${{ env.MODULE_INSTALLER_IMAGE }}
-          subject-digest: ${{ steps.push.outputs.module_installer_digest }}
       - name: Add image digests to release notes
         env:
           GH_TOKEN: ${{ github.token }}
           RESOLVER_DIGEST: ${{ steps.push.outputs.resolver_digest }}
           MODULE_DIGEST: ${{ steps.push.outputs.module_digest }}
-          MODULE_INSTALLER_DIGEST: ${{ steps.push.outputs.module_installer_digest }}
         run: |
           gh release view "$RELEASE_TAG" --json body --jq .body > release-notes.md
           awk '
@@ -98,7 +89,6 @@ jobs:
 
           - \`$RESOLVER_IMAGE@$RESOLVER_DIGEST\`
           - \`$MODULE_IMAGE@$MODULE_DIGEST\`
-          - \`$MODULE_INSTALLER_IMAGE@$MODULE_INSTALLER_DIGEST\`
           
           Each image has a GitHub build-provenance attestation. Verify an image
           with \`gh attestation verify oci://IMAGE@DIGEST --repo $GITHUB_REPOSITORY\`.

@@ -9,8 +9,8 @@ mod cache;
 mod composition;
 mod context;
 mod diagnostics;
+mod extension_backends;
 mod external_resolver;
-mod portability;
 mod scenario;
 
 use scenario::{ExpectedResponse, Mode};
@@ -28,7 +28,8 @@ const EG_NAMESPACE: &str = "envoy-gateway-system";
 const GATEWAY_NAMESPACE: &str = "default";
 const SELECTOR: &str = "gateway.envoyproxy.io/owning-gateway-name=web-bot-auth";
 const BASE_URL: &str = "http://127.0.0.1";
-const AGENT_B: &str = "https://fixture-b.web-bot-auth.test";
+const AGENT_B: &str =
+    "https://fixture-b.web-bot-auth.test/.well-known/http-message-signatures-directory";
 const READY_STATUSES: &[u16] = &[200, 400, 403, 429, 503];
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 const COMMAND_POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -1244,7 +1245,7 @@ fn signed_status(port: u16, expected: u16, key: &str, extra: &[&str]) -> Result<
         port,
         "/",
         key,
-        "https://fixture.web-bot-auth.test",
+        "https://fixture.web-bot-auth.test/.well-known/http-message-signatures-directory",
         expected,
         extra,
     )
@@ -1260,7 +1261,7 @@ fn signed_status_checked(
         port,
         "/",
         key,
-        "https://fixture.web-bot-auth.test",
+        "https://fixture.web-bot-auth.test/.well-known/http-message-signatures-directory",
         expected,
         extra,
     )

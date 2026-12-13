@@ -48,14 +48,10 @@ Kind does not provide an external LoadBalancer address. The Gateway can show
 The standard suite requires Docker access, kind, kubectl, and permission to bind
 a local port for kubectl port-forward. It tests observe, optional, and required
 modes, fixture failures, signed requests, forged headers, key rotation, sidecar
-restart recovery, and Envoy Gateway composition. Portability is a separate
-optional test because it needs a second Kubernetes node image and a module
-installer image.
+restart recovery, and Envoy Gateway composition. Kind uses Kubernetes 1.35
+or newer to mount the module as an image volume.
 
 The Envoy Gateway composition tests are separate because they install policies
 and Redis. Use `make kind-composition-test` for SecurityPolicy, per proxy local
 limits, and global identity limits across two proxy pods. Local limits do not
-support distinct header matching. Use
-`make kind-portability-test` for the init container module loader. The default
-image volume path targets Kubernetes 1.35 or newer. The fallback overlay targets
-Kubernetes 1.34.
+support distinct header matching.

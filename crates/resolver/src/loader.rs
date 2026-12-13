@@ -130,7 +130,6 @@ impl ResourceLoader {
             .http
             .fetch(FetchRequest {
                 url: key.url.clone(),
-                kind: key.kind,
                 headers,
                 selected_ip,
             })
@@ -161,7 +160,6 @@ mod tests {
         cache::{apply_default_freshness, parse_stale_if_error},
         controls::{CircuitTransition, WorkControls},
         fetch::FetchResponse,
-        fetch::ResourceKind,
         service::ResolverService,
     };
     use async_trait::async_trait;
@@ -175,11 +173,9 @@ mod tests {
         },
     };
     use url::Url;
-    use web_bot_auth_protocol::{
-        DiscoveryMechanism, Ed25519Jwk, ResolveRequest, ResolveResponse, ResolverApiVersion,
-    };
+    use web_bot_auth_protocol::{MlDsa44Jwk, ResolveRequest, ResolveResponse, ResolverApiVersion};
 
-    const X: &str = "JrQLj5P_89iXES9-vFgrIy29clF9CC_oPPsw3c5D0bs";
+    const X: &str = include_str!("../../../tests/vectors/ml-dsa-44.pub");
 
     #[derive(Clone)]
     struct FakeDns;
@@ -198,15 +194,12 @@ mod tests {
 
     #[async_trait]
     impl super::super::fetch::HttpFetcher for FakeHttp {
-        async fn fetch(&self, request: FetchRequest) -> Result<FetchResponse, FetchError> {
+        async fn fetch(&self, _request: FetchRequest) -> Result<FetchResponse, FetchError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             let mut headers = HeaderMap::new();
             headers.insert(
                 http::header::CONTENT_TYPE,
-                http::HeaderValue::from_static(match request.kind {
-                    ResourceKind::Jwks => "application/jwk-set+json",
-                    ResourceKind::Cimd => "application/json",
-                }),
+                http::HeaderValue::from_static("application/jwk-set+json"),
             );
             headers.insert(
                 http::header::CACHE_CONTROL,
@@ -222,8 +215,7 @@ mod tests {
 
     fn request(key_id: String) -> ResolveRequest {
         ResolveRequest {
-            api_version: ResolverApiVersion::V1,
-            discovery: DiscoveryMechanism::JwksUri,
+            api_version: ResolverApiVersion::V2,
             agent_url: "https://agent.example/keys?generation=2#ignored".into(),
             key_id,
         }
@@ -279,9 +271,8 @@ mod tests {
 
     fn jwks(x: Option<&str>) -> Vec<u8> {
         match x {
-            Some(x) => {
-                format!(r#"{{"keys":[{{"kty":"OKP","crv":"Ed25519","x":"{x}"}}]}}"#).into_bytes()
-            }
+            Some(x) => format!(r#"{{"keys":[{{"kty":"AKP","alg":"ML-DSA-44","pub":"{x}"}}]}}"#)
+                .into_bytes(),
             None => br#"{"keys":[]}"#.to_vec(),
         }
     }
@@ -329,7 +320,8 @@ mod tests {
     async fn one_resource_fetch_serves_one_thousand_key_ids() {
         let http = Arc::new(FakeHttp {
             calls: AtomicUsize::new(0),
-            body: format!(r#"{{"keys":[{{"kty":"OKP","crv":"Ed25519","x":"{X}"}}]}}"#).into_bytes(),
+            body: format!(r#"{{"keys":[{{"kty":"AKP","alg":"ML-DSA-44","pub":"{X}"}}]}}"#)
+                .into_bytes(),
         });
         let service = ResolverService::new(
             Arc::new(FakeDns),
@@ -466,7 +458,6 @@ mod tests {
 
         let key = ResourceKey {
             url: Url::parse("https://one.example/keys").unwrap(),
-            kind: ResourceKind::Jwks,
         };
         assert_eq!(
             controls.failure_backoff(&key, None).await,
@@ -508,57 +499,6 @@ mod tests {
                 .kind,
             FetchErrorKind::RateLimited
         );
-    }
-
-    #[tokio::test]
-    async fn cimd_traversal_stops_after_metadata_and_one_jwks() {
-        struct CimdHttp(AtomicUsize);
-        #[async_trait]
-        impl super::super::fetch::HttpFetcher for CimdHttp {
-            async fn fetch(&self, request: FetchRequest) -> Result<FetchResponse, FetchError> {
-                let call = self.0.fetch_add(1, Ordering::SeqCst);
-                let mut headers = HeaderMap::new();
-                headers.insert(
-                    http::header::CONTENT_TYPE,
-                    http::HeaderValue::from_static("application/json"),
-                );
-                headers.insert(
-                    http::header::CACHE_CONTROL,
-                    http::HeaderValue::from_static(if call == 0 {
-                        "max-age=60"
-                    } else {
-                        "max-age=1"
-                    }),
-                );
-                let body = if call == 0 && request.kind == ResourceKind::Cimd {
-                    br#"{"client_id":"https://agent.example/metadata","jwks_uri":"https://keys.example/jwks"}"#.to_vec()
-                } else {
-                    format!(r#"{{"keys":[{{"kty":"OKP","crv":"Ed25519","x":"{X}"}}]}}"#)
-                        .into_bytes()
-                };
-                Ok(FetchResponse {
-                    status: http::StatusCode::OK,
-                    headers,
-                    body,
-                })
-            }
-        }
-        let http = Arc::new(CimdHttp(AtomicUsize::new(0)));
-        let service = ResolverService::new(
-            Arc::new(FakeDns),
-            http.clone(),
-            DestinationPolicy::default(),
-            Limits::default(),
-            true,
-        )
-        .unwrap();
-        let mut request = request("missing".into());
-        request.discovery = DiscoveryMechanism::Cimd;
-        request.agent_url = "https://agent.example/metadata".into();
-        let resolution = service.resolve_with_metadata(request).await.unwrap();
-        assert!(resolution.cache_valid_for > Duration::ZERO);
-        assert!(resolution.cache_valid_for <= Duration::from_secs(1));
-        assert_eq!(http.0.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
@@ -607,7 +547,7 @@ mod tests {
             true,
         )
         .unwrap();
-        let key_id = Ed25519Jwk::new(X.into()).b64_thumbprint();
+        let key_id = MlDsa44Jwk::new(X.into()).b64_thumbprint();
         assert!(matches!(
             service.resolve(request(key_id.clone())).await.unwrap(),
             ResolveResponse::Resolved { .. }
@@ -694,7 +634,7 @@ mod tests {
             true,
         )
         .unwrap();
-        let key_id = "poqkLGiymh_W0uP6PZFw-dvez3QJT5SolqXBCW38r0U".to_owned();
+        let key_id = "WgrJwmEEBt10jxJoaK-kys5EEuKYY1LJpdci01GQZTg".to_owned();
         assert!(matches!(
             service.resolve(request(key_id.clone())).await.unwrap(),
             ResolveResponse::Resolved { .. }
@@ -724,7 +664,7 @@ mod tests {
             true,
         )
         .unwrap();
-        let key_id = "poqkLGiymh_W0uP6PZFw-dvez3QJT5SolqXBCW38r0U".to_owned();
+        let key_id = "WgrJwmEEBt10jxJoaK-kys5EEuKYY1LJpdci01GQZTg".to_owned();
         service.resolve(request(key_id.clone())).await.unwrap();
         tokio::time::sleep(Duration::from_millis(60)).await;
         let stale = service
@@ -754,7 +694,7 @@ mod tests {
             true,
         )
         .unwrap();
-        let key_id = "poqkLGiymh_W0uP6PZFw-dvez3QJT5SolqXBCW38r0U".to_owned();
+        let key_id = "WgrJwmEEBt10jxJoaK-kys5EEuKYY1LJpdci01GQZTg".to_owned();
         service.resolve(request(key_id.clone())).await.unwrap();
         tokio::time::sleep(Duration::from_millis(60)).await;
 
@@ -767,7 +707,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn official_test_key_is_rejected_without_fetching() {
+    async fn fixture_test_key_is_rejected_without_fetching() {
         let http = Arc::new(FakeHttp {
             calls: AtomicUsize::new(0),
             body: jwks(Some(X)),
@@ -783,7 +723,7 @@ mod tests {
         assert!(matches!(
             service
                 .resolve(request(
-                    "poqkLGiymh_W0uP6PZFw-dvez3QJT5SolqXBCW38r0U".into()
+                    "WgrJwmEEBt10jxJoaK-kys5EEuKYY1LJpdci01GQZTg".into()
                 ))
                 .await
                 .unwrap(),

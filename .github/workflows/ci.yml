@@ -68,7 +68,6 @@ jobs:
       - uses: azure/setup-kubectl@829323503d1be3d00ca8346e5391ca0b07a9ab0d # v5.1.0
       - run: make kind-test
       - run: make kind-external-resolver-test
-      - run: make kind-portability-test
       - if: failure()
         run: make kind-diagnostics
       - if: failure()
@@ -101,7 +100,7 @@ jobs:
   ci-gate:
     name: ci-gate
     if: always()
-    needs: [actions, rust, manifests, kind-gate, release-artifacts, kind-kubernetes-1-34]
+    needs: [actions, rust, manifests, kind-gate, release-artifacts]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -117,27 +116,7 @@ jobs:
            github.event_name == 'workflow_dispatch') &&
           (
             needs.kind-gate.result != 'success' ||
-            needs.release-artifacts.result != 'success' ||
-            needs.kind-kubernetes-1-34.result != 'success'
+            needs.release-artifacts.result != 'success'
           )
         run: exit 1
       - run: echo 'all required gates passed'
-
-  kind-kubernetes-1-34:
-    name: kind-kubernetes-1-34
-    if: github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install Rust toolchain
-        run: rustup toolchain install 1.97.1 --profile minimal --no-self-update
-      - uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1.14.0
-        with:
-          cluster_name: envoy-web-bot-auth-1-34
-          node_image: kindest/node:v1.34.0
-      - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
-      - uses: azure/setup-kubectl@829323503d1be3d00ca8346e5391ca0b07a9ab0d # v5.1.0
-      - run: make kind-portability-test CLUSTER_NAME=envoy-web-bot-auth-1-34
-      - if: always()
-        run: make kind-down CLUSTER_NAME=envoy-web-bot-auth-1-34
