@@ -1,29 +1,22 @@
 //! Cryptographic checks over immutable protocol vectors.
 
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
 use sfv::FieldType;
 use web_bot_auth::{
     WebBotAuthVerifier,
     components::{CoveredComponent, DerivedComponent, HTTPField},
-    keyring::{Algorithm, KeyRing},
+    keyring::{KeyRing, Thumbprintable},
     message_signatures::SignedMessage,
 };
 
 #[derive(Deserialize)]
 struct Vector {
-    public_jwk: PublicJwk,
+    public_jwk: Thumbprintable,
     thumbprint: String,
     request: Request,
     signature_agent: String,
     signature_input: String,
     signature: String,
-}
-
-#[derive(Deserialize)]
-struct PublicJwk {
-    #[serde(rename = "pub")]
-    pub_key: String,
 }
 
 #[derive(Deserialize)]
@@ -72,22 +65,33 @@ impl SignedMessage for SignedVector {
 }
 
 #[test]
-fn frozen_ml_dsa_44_vector_verifies_without_generation() {
-    let vector: Vector = serde_json::from_str(include_str!("../../vectors/ml-dsa-44.json"))
-        .expect("immutable vector JSON is valid");
-    let public = URL_SAFE_NO_PAD
-        .decode(vector.public_jwk.pub_key)
-        .expect("immutable vector public key is base64url");
+fn frozen_ed25519_vector_verifies() {
+    verify_vector(include_str!("../../vectors/ed25519.json"));
+}
+
+#[test]
+fn frozen_ml_dsa_44_vector_verifies() {
+    verify_vector(include_str!("../../vectors/ml-dsa-44.json"));
+}
+
+#[test]
+fn proposed_ietf_ml_dsa_44_vector_verifies() {
+    verify_vector(include_str!("../../vectors/ietf-ml-dsa-44.json"));
+}
+
+fn verify_vector(json: &str) {
+    let vector: Vector = serde_json::from_str(json).unwrap();
+    assert_eq!(vector.public_jwk.b64_thumbprint(), vector.thumbprint);
     let verifier = WebBotAuthVerifier::parse(&SignedVector {
         authority: vector.request.authority,
         signature_agent: vector.signature_agent,
         signature_input: vector.signature_input,
         signature: vector.signature,
     })
-    .expect("ML-DSA-44 vector parses");
+    .expect("Frozen vector parses");
     let mut keyring = KeyRing::default();
-    keyring.import_raw(vector.thumbprint, Algorithm::MlDsa44, public);
+    keyring.try_import_jwk(&vector.public_jwk).unwrap();
     verifier
         .verify(&keyring, None)
-        .expect("Frozen ML-DSA-44 signature verifies");
+        .expect("Frozen signature verifies");
 }

@@ -6,7 +6,7 @@ use crate::{
 };
 use envoy_proxy_dynamic_modules_rust_sdk::EnvoyBuffer;
 use web_bot_auth::keyring::{KeyRing, Thumbprintable};
-use web_bot_auth_protocol::{MAX_RESOLVE_BODY_BYTES, ResolveResponse};
+use web_bot_auth_protocol::{MAX_RESOLVE_BODY_BYTES, PublicKey, ResolveResponse};
 
 pub(super) fn response_status(headers: Option<&[(EnvoyBuffer, EnvoyBuffer)]>) -> Option<u32> {
     headers?.iter().find_map(|(name, value)| {
@@ -71,9 +71,15 @@ pub(super) fn verify_resolver_response(
                     reason: Reason::ResolverIdentifier,
                 };
             }
-            let jwk = Thumbprintable::AKP {
-                alg: "ML-DSA-44".into(),
-                pub_key: wire_jwk.public_key,
+            let jwk = match wire_jwk {
+                PublicKey::MlDsa44 { public_key, .. } => Thumbprintable::AKP {
+                    alg: "ML-DSA-44".into(),
+                    pub_key: public_key,
+                },
+                PublicKey::Ed25519 { x, .. } => Thumbprintable::OKP {
+                    crv: "Ed25519".into(),
+                    x,
+                },
             };
             if jwk.b64_thumbprint() != candidate.key_id {
                 return VerificationResult::Unverified {
@@ -89,11 +95,13 @@ pub(super) fn verify_resolver_response(
                 };
             }
             // The candidate already passed our lifetime and clock skew checks.
-            if candidate
-                .verifier
-                .verify_ignore_expiry(&keyring, None)
-                .is_err()
-            {
+            if let Err(error) = candidate.verifier.verify_ignore_expiry(&keyring, None) {
+                if matches!(
+                    error,
+                    web_bot_auth::ImplementationError::UnsupportedAlgorithm(_)
+                ) {
+                    return crate::candidate::CandidateError::UnsupportedAlgorithm.result();
+                }
                 return VerificationResult::Invalid {
                     kind: InvalidKind::Rejected,
                     reason: Reason::SignatureVerification,
@@ -112,10 +120,11 @@ mod tests {
     use super::*;
     use crate::RequestComponents;
     use serde::Deserialize;
-    use web_bot_auth_protocol::MlDsa44Jwk;
+    use web_bot_auth_protocol::PublicKey;
 
     #[derive(Deserialize)]
     struct Vector {
+        public_jwk: PublicKey,
         request: VectorRequest,
         signature_agent: String,
         signature_input: String,
@@ -130,9 +139,20 @@ mod tests {
     }
 
     fn candidate() -> VerificationCandidate {
-        let vector: Vector =
-            serde_json::from_str(include_str!("../../../tests/vectors/ml-dsa-44.json"))
-                .expect("the frozen vector is valid JSON");
+        let request = vector_request(include_str!("../../../tests/vectors/ml-dsa-44.json")).0;
+        VerificationCandidate::parse(
+            &request,
+            crate::config::DEFAULT_ALGORITHMS,
+            &[],
+            1_735_690_000,
+            u64::MAX,
+            0,
+        )
+        .unwrap()
+    }
+
+    fn vector_request(json: &str) -> (RequestComponents, PublicKey) {
+        let vector: Vector = serde_json::from_str(json).expect("the frozen vector is valid JSON");
         let request = RequestComponents {
             method: vector.request.method,
             authority: vector.request.authority,
@@ -142,14 +162,150 @@ mod tests {
             signature_agent: vec![vector.signature_agent],
             ..RequestComponents::from_pseudo_headers("GET", "unused", "/unused")
         };
-        VerificationCandidate::parse(&request, false, &[], 1_735_690_000, u64::MAX, 0)
-            .expect("the frozen vector is a valid candidate")
+        (request, vector.public_jwk)
+    }
+
+    #[test]
+    fn both_algorithms_verify_only_when_enabled() {
+        use web_bot_auth::keyring::Algorithm::{Ed25519, MlDsa44};
+        for (json, allowed, disabled) in [
+            (
+                include_str!("../../../tests/vectors/ed25519.json"),
+                Ed25519,
+                MlDsa44,
+            ),
+            (
+                include_str!("../../../tests/vectors/ietf-ml-dsa-44.json"),
+                MlDsa44,
+                Ed25519,
+            ),
+        ] {
+            let (request, jwk) = vector_request(json);
+            let parse = |algorithms: &[_]| {
+                VerificationCandidate::parse(&request, algorithms, &[], 1_735_690_000, u64::MAX, 0)
+            };
+            assert_eq!(
+                parse(&[disabled]).unwrap_err(),
+                crate::candidate::CandidateError::UnsupportedAlgorithm
+            );
+            for algorithms in [crate::config::DEFAULT_ALGORITHMS, &[allowed]] {
+                let candidate = parse(algorithms).unwrap();
+                let response = ResolveResponse::Resolved {
+                    normalized_identifier: candidate.normalized_identifier.clone(),
+                    jwk: jwk.clone(),
+                };
+                assert!(matches!(
+                    verify_resolver_response(candidate, Ok(response)),
+                    VerificationResult::Verified(_)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn alternating_keys_at_one_url_have_independent_cached_answers() {
+        use crate::cache::{ResolutionCache, ResolutionCacheKey};
+        use crate::config::{DEFAULT_ALGORITHMS, ResolverCacheSettings};
+        use std::time::{Duration, Instant};
+
+        let cache = ResolutionCache::new(&ResolverCacheSettings::default());
+        for warm in [false, true] {
+            for json in [
+                include_str!("../../../tests/vectors/editor-ed25519.json"),
+                include_str!("../../../tests/vectors/ietf-ml-dsa-44.json"),
+            ] {
+                let (request, jwk) = vector_request(json);
+                let candidate = VerificationCandidate::parse(
+                    &request,
+                    DEFAULT_ALGORITHMS,
+                    &[],
+                    1_735_690_000,
+                    u64::MAX,
+                    0,
+                )
+                .unwrap();
+                let key = ResolutionCacheKey::from_candidate("resolver", &candidate).unwrap();
+                let cached = cache.get(&key);
+                assert_eq!(cached.is_some(), warm);
+                let response =
+                    cached
+                        .as_deref()
+                        .cloned()
+                        .unwrap_or_else(|| ResolveResponse::Resolved {
+                            normalized_identifier: candidate.normalized_identifier.clone(),
+                            jwk,
+                        });
+                assert!(matches!(
+                    verify_resolver_response(candidate, Ok(response.clone())),
+                    VerificationResult::Verified(_)
+                ));
+                if !warm {
+                    assert!(cache.insert(key, response, Instant::now(), Duration::from_secs(30)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cached_key_enforces_policy_and_signed_algorithm() {
+        use crate::cache::{ResolutionCache, ResolutionCacheKey};
+        use crate::config::{DEFAULT_ALGORITHMS, ResolverCacheSettings};
+        use std::time::{Duration, Instant};
+        use web_bot_auth::keyring::Algorithm::MlDsa44;
+
+        let (mut request, jwk) =
+            vector_request(include_str!("../../../tests/vectors/ed25519.json"));
+        let parse = |request: &RequestComponents, algorithms: &[_]| {
+            VerificationCandidate::parse(request, algorithms, &[], 1_735_690_000, u64::MAX, 0)
+                .unwrap()
+        };
+        let candidate = parse(&request, DEFAULT_ALGORITHMS);
+        let key = ResolutionCacheKey::from_candidate("resolver", &candidate).unwrap();
+        let response = ResolveResponse::Resolved {
+            normalized_identifier: candidate.normalized_identifier.clone(),
+            jwk,
+        };
+        assert!(matches!(
+            verify_resolver_response(candidate, Ok(response.clone())),
+            VerificationResult::Verified(_)
+        ));
+        let cache = ResolutionCache::new(&ResolverCacheSettings::default());
+        assert!(cache.insert(key, response, Instant::now(), Duration::from_secs(30)));
+        let verify = |candidate: VerificationCandidate| {
+            let key = ResolutionCacheKey::from_candidate("resolver", &candidate).unwrap();
+            verify_resolver_response(candidate, Ok((*cache.get(&key).unwrap()).clone()))
+        };
+
+        // OpenSSL signatures over the draft vector with only the alg parameter changed.
+        request.signature_input[0] = request.signature_input[0].replace(r#";alg="ed25519""#, "");
+        request.signature[0] = "sig2=:V1KeOyl43iLMX/BspiGij7+po/w7kZsJyGJQNp+5QlXnRH6kBQYni6kmRpto6dL/RwAjKMYI0/aMB0OrtxN4Cg==:".into();
+        assert!(matches!(
+            verify(parse(&request, DEFAULT_ALGORITHMS)),
+            VerificationResult::Verified(_)
+        ));
+        assert!(matches!(
+            verify(parse(&request, &[MlDsa44])),
+            VerificationResult::Unverified {
+                reason: Reason::UnsupportedAlgorithm,
+                ..
+            }
+        ));
+        request.signature_input[0] =
+            request.signature_input[0].replace(";expires", r#";alg="ml-dsa-44";expires"#);
+        request.signature[0] = "sig2=:wtJzyIH3+jv43o7RnulIcGWge81h+tBHe13F1NkfIOQc0gDpmXl1nyBszxG35UHdekP9zvE83JjGhKNyaVf5CQ==:".into();
+        assert!(matches!(
+            verify(parse(&request, DEFAULT_ALGORITHMS)),
+            VerificationResult::Invalid {
+                reason: Reason::SignatureVerification,
+                ..
+            }
+        ));
     }
 
     fn response(identifier: &str, x: String) -> ResolveResponse {
         ResolveResponse::Resolved {
             normalized_identifier: identifier.into(),
-            jwk: MlDsa44Jwk::new(x),
+            jwk: PublicKey::ml_dsa_44(x),
         }
     }
 
@@ -213,7 +369,7 @@ mod tests {
     #[test]
     fn rejects_an_unusable_resolver_jwk_as_unavailable() {
         let mut candidate = candidate();
-        let jwk = MlDsa44Jwk::new("not-a-base64-key".into());
+        let jwk = PublicKey::ml_dsa_44("not-a-base64-key".into());
         candidate.key_id = jwk.b64_thumbprint();
         let result = verify_resolver_response(
             candidate,

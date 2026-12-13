@@ -101,9 +101,16 @@ impl WebBotAuthFilter {
 
         let decision = admission(self.settings.mode, result);
         if let Admission::Reject { status, challenge } = decision {
+            let algorithm = match self.settings.algorithms.as_slice() {
+                [algorithm] => format!(";alg=\"{algorithm}\""),
+                _ => String::new(),
+            };
+            let signature_challenge = format!(
+                "sig=(\"@method\" \"@authority\" \"@path\" \"signature-agent\";key=\"sig\"){algorithm};tag=\"web-bot-auth\""
+            );
             let challenge_headers: [(&str, &[u8]); 2] = [
                 ("content-type", b"text/plain; charset=utf-8"),
-                ("accept-signature", b"sig=(\"@method\" \"@authority\" \"@path\" \"signature-agent\";key=\"sig\");alg=\"ml-dsa-44\";tag=\"web-bot-auth\""),
+                ("accept-signature", signature_challenge.as_bytes()),
             ];
             let plain_headers: [(&str, &[u8]); 1] =
                 [("content-type", b"text/plain; charset=utf-8")];
@@ -230,7 +237,7 @@ where
                 let parse_started_at = Instant::now();
                 let candidate = match VerificationCandidate::parse(
                     &request,
-                    self.settings.accept_legacy_signature_agent,
+                    &self.settings.algorithms,
                     &self.settings.required_components,
                     unix_time(),
                     self.settings.max_signature_lifetime_seconds,

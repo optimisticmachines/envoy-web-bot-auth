@@ -84,8 +84,12 @@ Envoy.
 | `max_signature_lifetime_seconds` | `86400` | Maximum accepted signature lifetime |
 | `clock_skew_seconds` | `5` | Tolerance for future creation and past expiry |
 | `required_components` | `[]` | Components every signature must cover |
-| `accept_legacy_signature_agent` | `false` | Accept the older `Signature-Agent` item form |
+| `algorithms` | `[ml-dsa-44, ed25519]` | Allowed signature algorithms. Specify one or both, without duplicates. |
 | `forward_identity_headers` | `true` | Send trusted status, identity, and key ID headers downstream |
+
+To require post-quantum signatures on a route, set `algorithms: [ml-dsa-44]`
+and `mode: required`. A challenge names the algorithm when only one is enabled.
+When both are enabled, the signer can choose either one.
 
 For repeated requests using the same discovery resource and key, the module
 cache can avoid resolver callouts while the answer is fresh. Enable it with:
@@ -124,7 +128,7 @@ them for an upstream service.
 |---|---|---|
 | `x-web-bot-auth-status` | Header forwarding enabled | Verification outcome |
 | `x-web-bot-auth-identity` | Verified request | Normalized identifier |
-| `x-web-bot-auth-keyid` | Verified request | ML-DSA-44 JWK thumbprint |
+| `x-web-bot-auth-keyid` | Verified request | SHA-256 JWK thumbprint |
 
 When `forward_identity_headers` is true, the module sets the status header for
 every outcome and identity and key ID only for verified requests. Dynamic
@@ -139,7 +143,7 @@ and `keyid`.
 | `--listen` | `tcp://127.0.0.1:8081` | TCP address or Unix socket URI. Non loopback TCP exposes an unauthenticated API. |
 | `--egress-mode` | `direct` | `direct` or `proxy` |
 | `--allowed-port` | `443` | Repeat to allow destination ports |
-| `--allow-test-keys` | off | Permit known ML-DSA-44 test keys for development |
+| `--allow-test-keys` | off | Permit known test keys for development |
 | `--resolution-timeout-ms` | `1800` | End to end resolver budget |
 | `--inbound-body-bytes` | `8192` | Maximum resolver JSON request body |
 | `--active-handlers` | `64` | Maximum concurrent handlers |

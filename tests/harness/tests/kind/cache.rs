@@ -25,7 +25,9 @@ async fn rotation_replaces_removed_keys() -> Result<(), String> {
     let port = forward.port();
     reset_fixture("healthy-v1")?;
     signed_status(port, 200, PRIVATE_KEY_A, &[])?;
+    super::signed_status_checked(port, super::ed25519_expected(), super::ED25519_KEY, &[])?;
     reset_fixture("rotated-v2")?;
+    signed_status(port, 403, super::ED25519_KEY, &[])?;
     signed_status(port, 200, PRIVATE_KEY_B, &[])?;
     signed_status(port, 403, PRIVATE_KEY_A, &[])?;
     Ok(())

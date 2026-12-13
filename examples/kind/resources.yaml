@@ -230,5 +230,4 @@ spec:
         max_signature_lifetime_seconds: 86400
         clock_skew_seconds: 5
         required_components: []
-        accept_legacy_signature_agent: false
         forward_identity_headers: true

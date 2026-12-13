@@ -44,32 +44,13 @@ async fn external_resolver_service_verifies_request() -> Result<(), String> {
         .get("accept-signature")
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
-    if unsigned.status().as_u16() != 403 || !challenge.contains(r#"alg="ml-dsa-44""#) {
-        return Err("missing_ml_dsa_challenge".into());
+    if unsigned.status().as_u16() != 403
+        || !challenge.contains(r#"tag="web-bot-auth""#)
+        || challenge.contains(";alg=")
+    {
+        return Err("unexpected_signature_challenge".into());
     }
-    let legacy_input = concat!(
-        r#"sig=("@authority" "signature-agent";key="sig");"#,
-        r#"keyid="test";alg="ed25519";tag="web-bot-auth""#,
-    );
-    let legacy = status(
-        port,
-        &[
-            ("signature", "sig=:AA==:"),
-            ("signature-input", legacy_input),
-            (
-                "signature-agent",
-                r#"sig="https://fixture.web-bot-auth.test/keys""#,
-            ),
-        ],
-    )
-    .await?;
-    if legacy.status().as_u16() != 403 {
-        return Err("unexpected_ed25519_status".into());
-    }
-    signed_status_checked(
-        port,
-        RequestCase::Verified.expected(Mode::Required),
-        PRIVATE_KEY,
-        &[],
-    )
+    let expected = RequestCase::Verified.expected(Mode::Required);
+    signed_status_checked(port, expected, PRIVATE_KEY, &[])?;
+    signed_status_checked(port, super::ed25519_expected(), super::ED25519_KEY, &[])
 }

@@ -37,6 +37,15 @@ const CLEANUP_TIMEOUT: Duration = Duration::from_secs(30);
 const ROLLOUT_RESTART_RETRY_DELAY: Duration = Duration::from_millis(1_100);
 const ROLLOUT_RESTART_TOO_SOON: &str = "if restart has already been triggered within the past second, please wait before attempting to trigger another";
 
+const ED25519_KEY: &str = "tests/harness/tests/kind/keys/ed25519.private.json";
+
+fn ed25519_expected() -> ExpectedResponse {
+    ExpectedResponse {
+        key_id: Some("poqkLGiymh_W0uP6PZFw-dvez3QJT5SolqXBCW38r0U"),
+        ..scenario::RequestCase::Verified.expected(Mode::Required)
+    }
+}
+
 struct PortForward {
     child: Child,
     local_port: u16,

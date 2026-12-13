@@ -77,21 +77,10 @@ impl CandidateError {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SignatureAgentForm {
-    Dictionary,
-    LegacyItem,
-}
-
-struct SelectedAgent {
-    item: sfv::Item,
-    form: SignatureAgentForm,
-}
-
 impl VerificationCandidate {
     pub(crate) fn parse(
         request: &RequestComponents,
-        accept_legacy: bool,
+        algorithms: &[web_bot_auth::keyring::Algorithm],
         required_components: &[String],
         now: i64,
         max_lifetime: u64,
@@ -99,17 +88,12 @@ impl VerificationCandidate {
     ) -> Result<Self, CandidateError> {
         let profile_label = profile_signature_label(&request.signature_input)?;
         let expected_agent_key =
-            signature_agent_key_from_input(&request.signature_input, &profile_label)?;
-        let agent = select_agent(
-            &request.signature_agent,
-            expected_agent_key.as_deref(),
-            accept_legacy,
-        )?;
-        if !agent.item.params.is_empty() {
+            signature_agent_key_from_input(&request.signature_input, &profile_label, algorithms)?;
+        let agent = select_agent(&request.signature_agent, expected_agent_key.as_deref())?;
+        if !agent.params.is_empty() {
             return Err(CandidateError::UnsupportedDiscoveryType);
         }
         let signed_url = agent
-            .item
             .bare_item
             .as_string()
             .ok_or(CandidateError::Malformed)?
@@ -129,11 +113,8 @@ impl VerificationCandidate {
         {
             return Err(CandidateError::SignatureAgentNotBound);
         }
-        let verifier = WebBotAuthVerifier::parse_with_algorithms(
-            request,
-            &[web_bot_auth::keyring::Algorithm::MlDsa44],
-        )
-        .map_err(|_| CandidateError::Malformed)?;
+        let verifier = WebBotAuthVerifier::parse_with_algorithms(request, algorithms)
+            .map_err(|_| CandidateError::Malformed)?;
         let parsed = verifier.get_parsed_label();
         let label = parsed.label.as_str();
         if label != profile_label {
@@ -155,7 +136,6 @@ impl VerificationCandidate {
         validate_coverage(
             &parsed.base.components,
             agent_key.as_deref(),
-            agent.form,
             required_components,
         )?;
 
@@ -228,12 +208,10 @@ fn validate_freshness(
 fn validate_coverage(
     components: &indexmap::IndexMap<CoveredComponent, String>,
     agent_key: Option<&str>,
-    agent_form: SignatureAgentForm,
     required_components: &[String],
 ) -> Result<(), CandidateError> {
     let mut authority_or_target = false;
     let mut bound_agent = false;
-    let mut legacy_agent = false;
     let mut names = Vec::new();
 
     for component in components.keys() {
@@ -261,7 +239,6 @@ fn validate_coverage(
                         {
                             bound_agent = true;
                         }
-                        [] => legacy_agent = true,
                         _ => {}
                     }
                 }
@@ -273,11 +250,7 @@ fn validate_coverage(
     if !authority_or_target {
         return Err(CandidateError::MissingRequiredComponent);
     }
-    let agent_is_bound = match agent_form {
-        SignatureAgentForm::Dictionary => bound_agent,
-        SignatureAgentForm::LegacyItem => legacy_agent,
-    };
-    if !agent_is_bound {
+    if !bound_agent {
         return Err(CandidateError::SignatureAgentNotBound);
     }
     for required in required_components {
@@ -309,6 +282,7 @@ fn signed_agent_member_key(
 fn signature_agent_key_from_input(
     values: &[String],
     label: &str,
+    algorithms: &[web_bot_auth::keyring::Algorithm],
 ) -> Result<Option<String>, CandidateError> {
     for value in values {
         let dictionary = sfv::Parser::new(value)
@@ -317,7 +291,12 @@ fn signature_agent_key_from_input(
         let Some(sfv::ListEntry::InnerList(list)) = dictionary.get(label) else {
             continue;
         };
-        if !supported_algorithm(&list.params) {
+        if let Some(value) = list.params.get("alg")
+            && !value
+                .as_string()
+                .and_then(|name| name.as_str().parse().ok())
+                .is_some_and(|alg| algorithms.contains(&alg))
+        {
             return Err(CandidateError::UnsupportedAlgorithm);
         }
         for item in &list.items {
@@ -340,56 +319,26 @@ fn signature_agent_key_from_input(
     Err(CandidateError::Malformed)
 }
 
-fn supported_algorithm(parameters: &sfv::Parameters) -> bool {
-    match parameters.get("alg") {
-        None => true,
-        Some(value) => value
-            .as_string()
-            .is_some_and(|algorithm| algorithm.as_str() == "ml-dsa-44"),
-    }
-}
-
-fn select_agent(
-    values: &[String],
-    agent_key: Option<&str>,
-    accept_legacy: bool,
-) -> Result<SelectedAgent, CandidateError> {
+fn select_agent(values: &[String], agent_key: Option<&str>) -> Result<sfv::Item, CandidateError> {
     let mut dictionary = sfv::Dictionary::new();
-    let mut dictionary_valid = true;
     for value in values {
-        match sfv::Parser::new(value).parse_dictionary::<sfv::Dictionary>() {
-            Ok(parsed) => dictionary.extend(parsed),
-            Err(_) => {
-                dictionary_valid = false;
-                break;
-            }
-        }
+        dictionary.extend(
+            sfv::Parser::new(value)
+                .parse_dictionary::<sfv::Dictionary>()
+                .map_err(|_| CandidateError::Malformed)?,
+        );
     }
-    if dictionary_valid {
-        return match agent_key.and_then(|key| dictionary.get(key)) {
-            Some(sfv::ListEntry::Item(item)) => Ok(SelectedAgent {
-                item: item.clone(),
-                form: SignatureAgentForm::Dictionary,
-            }),
-            Some(sfv::ListEntry::InnerList(_)) => Err(CandidateError::Malformed),
-            None => Err(CandidateError::MissingSignatureAgent),
-        };
+    match agent_key.and_then(|key| dictionary.get(key)) {
+        Some(sfv::ListEntry::Item(item)) => Ok(item.clone()),
+        Some(sfv::ListEntry::InnerList(_)) => Err(CandidateError::Malformed),
+        None => Err(CandidateError::MissingSignatureAgent),
     }
-    if accept_legacy && agent_key.is_none() && values.len() == 1 {
-        return sfv::Parser::new(&values[0])
-            .parse_item::<sfv::Item>()
-            .map(|item| SelectedAgent {
-                item,
-                form: SignatureAgentForm::LegacyItem,
-            })
-            .map_err(|_| CandidateError::Malformed);
-    }
-    Err(CandidateError::Malformed)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::DEFAULT_ALGORITHMS;
     use serde::Deserialize;
     use web_bot_auth::keyring::{Algorithm, KeyRing, Thumbprintable};
 
@@ -486,68 +435,11 @@ mod tests {
     }
 
     #[test]
-    fn legacy_mode_does_not_weaken_dictionary_binding() {
-        use web_bot_auth::components::{HTTPField, HTTPFieldParametersSet};
-
-        let mut components = indexmap::IndexMap::new();
-        components.insert(
-            CoveredComponent::Derived(DerivedComponent::Method { req: false }),
-            String::new(),
-        );
-        components.insert(
-            CoveredComponent::Derived(DerivedComponent::Authority { req: false }),
-            String::new(),
-        );
-        components.insert(
-            CoveredComponent::Derived(DerivedComponent::Path { req: false }),
-            String::new(),
-        );
-        components.insert(
-            CoveredComponent::HTTP(HTTPField {
-                name: "signature-agent".into(),
-                parameters: HTTPFieldParametersSet(vec![]),
-            }),
-            String::new(),
-        );
-
-        assert_eq!(
-            validate_coverage(
-                &components,
-                Some("sig1"),
-                SignatureAgentForm::Dictionary,
-                &[]
-            ),
-            Err(CandidateError::SignatureAgentNotBound),
-        );
-        assert_eq!(
-            validate_coverage(&components, None, SignatureAgentForm::LegacyItem, &[]),
-            Ok(()),
-        );
-
-        assert_eq!(
-            select_agent(
-                &[r#"sig1="https://agent.example""#.into()],
-                Some("sig1"),
-                true,
-            )
-            .expect("dictionary parses")
-            .form,
-            SignatureAgentForm::Dictionary,
-        );
-        assert_eq!(
-            select_agent(&[r#""https://agent.example""#.into()], None, true)
-                .expect("legacy item parses")
-                .form,
-            SignatureAgentForm::LegacyItem,
-        );
-    }
-
-    #[test]
     fn accepts_the_protocol_minimum_coverage() {
         for component in ["@authority", "@target-uri"] {
             let candidate = VerificationCandidate::parse(
                 &request(r#"sig1="https://agent.example""#, &minimum_input(component)),
-                false,
+                DEFAULT_ALGORITHMS,
                 &[],
                 1735690000,
                 86_400,
@@ -559,32 +451,32 @@ mod tests {
     }
 
     #[test]
-    fn accepts_absent_algorithm_for_the_ml_dsa_44_profile() {
+    fn accepts_absent_algorithm_pending_key_resolution() {
         let input = valid_input().replace(";alg=\"ml-dsa-44\"", "");
         VerificationCandidate::parse(
             &request(r#"sig1="https://agent.example""#, &input),
-            false,
+            DEFAULT_ALGORITHMS,
             &[],
             1735690000,
             86_400,
             5,
         )
-        .expect("an absent algorithm uses the profile's ML-DSA-44 key type");
+        .expect("the key determines the algorithm");
     }
 
     #[test]
     fn rejects_an_incompatible_stated_algorithm() {
-        let input = valid_input().replace(";alg=\"ml-dsa-44\"", ";alg=\"ed25519\"");
+        let input = valid_input().replace(";alg=\"ml-dsa-44\"", ";alg=\"rsa-pss-sha512\"");
         assert_eq!(
             VerificationCandidate::parse(
                 &request(r#"sig1="https://agent.example""#, &input),
-                false,
+                DEFAULT_ALGORITHMS,
                 &[],
                 1735690000,
                 86_400,
                 5,
             )
-            .expect_err("the ML-DSA-44 profile rejects another stated algorithm"),
+            .expect_err("unsupported algorithm"),
             CandidateError::UnsupportedAlgorithm,
         );
     }
@@ -596,7 +488,7 @@ mod tests {
                 r#"sig1="https://Agent.Example:443/keys?roll=2#ignored""#,
                 valid_input(),
             ),
-            false,
+            DEFAULT_ALGORITHMS,
             &[],
             1735690000,
             86_400,
@@ -614,12 +506,33 @@ mod tests {
     }
 
     #[test]
+    fn rejects_bare_signature_agent_and_unbound_dictionary() {
+        let input = valid_input().replace(r#";key="sig1""#, "");
+        for agent in [
+            r#""https://agent.example""#,
+            r#"sig1="https://agent.example""#,
+        ] {
+            assert!(
+                VerificationCandidate::parse(
+                    &request(agent, &input),
+                    DEFAULT_ALGORITHMS,
+                    &[],
+                    1735690000,
+                    86_400,
+                    5,
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
     fn rejects_parameterized_discovery() {
         for suffix in ["type=directory", "type=jwks_uri", "type=cimd", "other"] {
             let value = format!(r#"sig1="https://agent.example/keys";{suffix}"#);
             let error = VerificationCandidate::parse(
                 &request(&value, valid_input()),
-                false,
+                DEFAULT_ALGORITHMS,
                 &[],
                 1735690000,
                 86400,
@@ -635,7 +548,7 @@ mod tests {
         let input = valid_input().replace(r#"key="sig1""#, r#"key="other""#);
         let result = VerificationCandidate::parse(
             &request(r#"other="https://agent.example/keys""#, &input),
-            false,
+            DEFAULT_ALGORITHMS,
             &[],
             1735690000,
             86400,
@@ -661,7 +574,7 @@ mod tests {
     fn rejects_wrong_label_and_multiple_profile_signatures() {
         let error = VerificationCandidate::parse(
             &request(r#"other="https://agent.example""#, valid_input()),
-            false,
+            DEFAULT_ALGORITHMS,
             &[],
             1735690000,
             86_400,
@@ -673,7 +586,7 @@ mod tests {
         let input = format!("{}, sig2={}", valid_input(), &valid_input()[5..]);
         let error = VerificationCandidate::parse(
             &request(r#"sig1="https://agent.example""#, &input),
-            false,
+            DEFAULT_ALGORITHMS,
             &[],
             1735690000,
             86_400,
@@ -687,7 +600,7 @@ mod tests {
     fn rejects_insecure_urls_and_stale_or_overlong_signatures() {
         let error = VerificationCandidate::parse(
             &request(r#"sig1="http://agent.example""#, valid_input()),
-            false,
+            DEFAULT_ALGORITHMS,
             &[],
             1735690000,
             86_400,
@@ -698,7 +611,7 @@ mod tests {
 
         let error = VerificationCandidate::parse(
             &request(r#"sig1="https://agent.example""#, valid_input()),
-            false,
+            DEFAULT_ALGORITHMS,
             &[],
             1735700000,
             60,
@@ -715,7 +628,7 @@ mod tests {
                 r#"sig1="https://agent.example""#,
                 r#"sig1=("@method" "@authority" "@path" "signature-agent";key="sig1");created=1735689600;expires=1735693200;keyid="";alg="ml-dsa-44";tag="web-bot-auth""#,
             ),
-            false,
+            DEFAULT_ALGORITHMS,
             &[],
             1735690000,
             86_400,
@@ -762,8 +675,15 @@ mod tests {
             signature_agent: vec![vector.signature_agent],
             ..RequestComponents::from_pseudo_headers("GET", "unused", "/unused")
         };
-        let candidate = VerificationCandidate::parse(&request, false, &[], 1735690000, u64::MAX, 0)
-            .expect("the frozen minimum coverage is accepted");
+        let candidate = VerificationCandidate::parse(
+            &request,
+            DEFAULT_ALGORITHMS,
+            &[],
+            1735690000,
+            u64::MAX,
+            0,
+        )
+        .expect("the frozen minimum coverage is accepted");
         let jwk = Thumbprintable::AKP {
             alg: "ML-DSA-44".into(),
             pub_key: vector.public_jwk.pub_key,

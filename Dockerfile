@@ -30,7 +30,7 @@ RUN case "$TARGETARCH" in \
 # volume. It is deliberately not a replacement Envoy image.
 FROM scratch AS module-artifact
 LABEL org.opencontainers.image.title="Envoy Web Bot Auth module" \
-      org.opencontainers.image.description="Envoy dynamic module for Web Bot Auth verification with ML-DSA-44" \
+      org.opencontainers.image.description="Envoy dynamic module for Web Bot Auth verification with Ed25519 and ML-DSA-44" \
       org.opencontainers.image.url="https://github.com/optimisticmachines/envoy-web-bot-auth" \
       org.opencontainers.image.documentation="https://github.com/optimisticmachines/envoy-web-bot-auth/blob/main/docs/operations.md" \
       org.opencontainers.image.source="https://github.com/optimisticmachines/envoy-web-bot-auth" \

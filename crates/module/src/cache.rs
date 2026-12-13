@@ -118,7 +118,7 @@ pub(crate) fn cache_valid_for(headers: Option<&[(EnvoyBuffer, EnvoyBuffer)]>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use web_bot_auth_protocol::MlDsa44Jwk;
+    use web_bot_auth_protocol::PublicKey;
 
     fn key() -> ResolutionCacheKey {
         ResolutionCacheKey {
@@ -131,7 +131,7 @@ mod tests {
     fn response() -> ResolveResponse {
         ResolveResponse::Resolved {
             normalized_identifier: "https://agent.example/keys".into(),
-            jwk: MlDsa44Jwk::new(include_str!("../../../tests/vectors/ml-dsa-44.pub").into()),
+            jwk: PublicKey::ml_dsa_44(include_str!("../../../tests/vectors/ml-dsa-44.pub").into()),
         }
     }
 

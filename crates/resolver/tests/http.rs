@@ -11,7 +11,7 @@ use std::{
 use tokio::sync::Notify;
 use tower::ServiceExt;
 use web_bot_auth_protocol::{
-    CACHE_VALID_FOR_HEADER, MAX_RESOLVE_BODY_BYTES, MlDsa44Jwk, ResolveRequest, ResolveResponse,
+    CACHE_VALID_FOR_HEADER, MAX_RESOLVE_BODY_BYTES, PublicKey, ResolveRequest, ResolveResponse,
     ResolverApiVersion,
 };
 use web_bot_auth_resolver::{
@@ -171,7 +171,7 @@ async fn real_http_router_preserves_query_for_fetch_and_not_identity() {
         Limits::default(),
     );
     let router = web_bot_auth_resolver::server::router(resolver);
-    let jwk = MlDsa44Jwk::new(TEST_X.to_owned());
+    let jwk = PublicKey::ml_dsa_44(TEST_X.to_owned());
     let response = post(
         &router,
         request_body(&request(
