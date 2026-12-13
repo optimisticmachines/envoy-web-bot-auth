@@ -9,13 +9,13 @@ use http::{HeaderMap, HeaderValue, StatusCode, header};
 use serde::{Deserialize, Serialize};
 use std::{net::IpAddr, sync::Arc, time::Duration};
 use tokio::sync::RwLock;
-use web_bot_auth_protocol::MlDsa44Jwk;
+use web_bot_auth_protocol::PublicKey;
 
 pub const FIXTURE_AGENT_URL: &str =
     "https://fixture-b.web-bot-auth.test/.well-known/http-message-signatures-directory";
 const FIXTURE_HOST: &str = "fixture.web-bot-auth.test";
 const FIXTURE_B_HOST: &str = "fixture-b.web-bot-auth.test";
-fn fixture_key(second: bool) -> MlDsa44Jwk {
+fn fixture_key(second: bool) -> PublicKey {
     let json = if second {
         include_str!("../../../tests/harness/tests/kind/keys/agent-b.public.json")
     } else {
@@ -92,7 +92,17 @@ impl FixtureTransport {
                 );
                 let mut jwk = serde_json::to_value(&key).unwrap();
                 jwk["kid"] = key.b64_thumbprint().into();
-                serde_json::to_vec(&serde_json::json!({"keys":[jwk]})).unwrap()
+                let mut keys = vec![jwk];
+                if request.url.host_str() != Some(FIXTURE_B_HOST) && mode != FixtureMode::RotatedV2
+                {
+                    let mut ed: serde_json::Value = serde_json::from_str(include_str!(
+                        "../../../tests/harness/tests/kind/keys/ed25519.public.json"
+                    ))
+                    .unwrap();
+                    ed["kid"] = "poqkLGiymh_W0uP6PZFw-dvez3QJT5SolqXBCW38r0U".into();
+                    keys.push(ed);
+                }
+                serde_json::to_vec(&serde_json::json!({"keys":keys})).unwrap()
             }
             FixtureMode::Unavailable => unreachable!("handled before response construction"),
         };
@@ -171,7 +181,7 @@ mod tests {
         assert!(
             std::str::from_utf8(&response.body)
                 .unwrap()
-                .contains(&fixture_key(false).public_key)
+                .contains(&fixture_key(false).b64_thumbprint())
         );
 
         fixture.set_mode(FixtureMode::RotatedV2).await;
@@ -179,7 +189,7 @@ mod tests {
         assert!(
             std::str::from_utf8(&response.body)
                 .unwrap()
-                .contains(&fixture_key(true).public_key)
+                .contains(&fixture_key(true).b64_thumbprint())
         );
 
         fixture.set_mode(FixtureMode::Unavailable).await;
@@ -239,7 +249,7 @@ mod tests {
         let response = service
             .resolve(ResolveRequest {
                 api_version: ResolverApiVersion::V2,
-                agent_url: FIXTURE_AGENT_URL.to_owned(),
+                agent_url: directory_url.to_string(),
                 key_id: expected_key_id,
             })
             .await

@@ -28,49 +28,64 @@ pub struct ResolveRequest {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct MlDsa44Jwk {
-    kty: KeyType,
-    alg: KeyAlgorithm,
-    #[serde(rename = "pub")]
-    pub public_key: String,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
-enum KeyType {
+#[serde(tag = "kty", deny_unknown_fields)]
+pub enum PublicKey {
     #[serde(rename = "AKP")]
-    Akp,
+    MlDsa44 {
+        alg: AkpAlgorithm,
+        #[serde(rename = "pub")]
+        public_key: String,
+    },
+    #[serde(rename = "OKP")]
+    Ed25519 { crv: OkpCurve, x: String },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
-enum KeyAlgorithm {
+pub enum AkpAlgorithm {
     #[serde(rename = "ML-DSA-44")]
     MlDsa44,
 }
 
-impl MlDsa44Jwk {
-    pub fn new(public_key: String) -> Self {
-        Self {
-            kty: KeyType::Akp,
-            alg: KeyAlgorithm::MlDsa44,
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub enum OkpCurve {
+    Ed25519,
+}
+
+impl PublicKey {
+    pub fn ml_dsa_44(public_key: String) -> Self {
+        Self::MlDsa44 {
+            alg: AkpAlgorithm::MlDsa44,
             public_key,
         }
     }
 
-    /// RFC 9964 AKP thumbprint with lexicographic member ordering.
+    pub fn ed25519(x: String) -> Self {
+        Self::Ed25519 {
+            crv: OkpCurve::Ed25519,
+            x,
+        }
+    }
+
+    /// Canonical members in lexicographic order per RFC 9964 and RFC 8037.
     pub fn b64_thumbprint(&self) -> String {
-        let canonical = format!(
-            r#"{{"alg":"ML-DSA-44","kty":"AKP","pub":"{}"}}"#,
-            self.public_key
-        );
+        let canonical = match self {
+            Self::MlDsa44 { public_key, .. } => {
+                format!(r#"{{"alg":"ML-DSA-44","kty":"AKP","pub":"{public_key}"}}"#)
+            }
+            Self::Ed25519 { x, .. } => format!(r#"{{"crv":"Ed25519","kty":"OKP","x":"{x}"}}"#),
+        };
         URL_SAFE_NO_PAD.encode(Sha256::digest(canonical.as_bytes()))
     }
 
     pub fn is_valid_public_key(&self) -> bool {
-        self.public_key.len() == 1750
+        let (encoded, len) = match self {
+            Self::MlDsa44 { public_key, .. } => (public_key, 1312),
+            Self::Ed25519 { x, .. } => (x, 32),
+        };
+        Some(encoded.len()) == base64::encoded_len(len, false)
             && URL_SAFE_NO_PAD
-                .decode(&self.public_key)
-                .is_ok_and(|bytes| bytes.len() == 1312)
+                .decode(encoded)
+                .is_ok_and(|bytes| bytes.len() == len)
     }
 }
 
@@ -220,7 +235,7 @@ fn hex_digit(value: u8) -> char {
 pub enum ResolveResponse {
     Resolved {
         normalized_identifier: String,
-        jwk: MlDsa44Jwk,
+        jwk: PublicKey,
     },
     KeyNotFound {
         normalized_identifier: String,
@@ -269,7 +284,7 @@ mod tests {
     fn resolved_response_wire_format_is_exact() {
         let response = ResolveResponse::Resolved {
             normalized_identifier: "https://agent.example/keys".into(),
-            jwk: MlDsa44Jwk::new(X.into()),
+            jwk: PublicKey::ml_dsa_44(X.into()),
         };
         assert_eq!(
             serde_json::to_string(&response).unwrap(),
@@ -345,8 +360,34 @@ mod tests {
     fn public_key_requires_exact_encoded_size() {
         for n in [1311, 1312, 1313] {
             assert_eq!(
-                MlDsa44Jwk::new(URL_SAFE_NO_PAD.encode(vec![0; n])).is_valid_public_key(),
+                PublicKey::ml_dsa_44(URL_SAFE_NO_PAD.encode(vec![0; n])).is_valid_public_key(),
                 n == 1312
+            );
+        }
+    }
+
+    #[test]
+    fn ed25519_wire_key_is_strict_and_uses_the_rfc_thumbprint() {
+        let wire =
+            r#"{"kty":"OKP","crv":"Ed25519","x":"JrQLj5P_89iXES9-vFgrIy29clF9CC_oPPsw3c5D0bs"}"#;
+        let key: PublicKey = serde_json::from_str(wire).unwrap();
+        assert_eq!(serde_json::to_string(&key).unwrap(), wire);
+        assert!(key.is_valid_public_key());
+        assert_eq!(
+            key.b64_thumbprint(),
+            "poqkLGiymh_W0uP6PZFw-dvez3QJT5SolqXBCW38r0U"
+        );
+        for invalid in [
+            wire.replace("Ed25519", "X25519"),
+            wire.replace("OKP", "AKP"),
+            wire.replace(r#""x":"#, r#""d":"secret","x":"#),
+        ] {
+            assert!(serde_json::from_str::<PublicKey>(&invalid).is_err());
+        }
+        for n in [31, 32, 33] {
+            assert_eq!(
+                PublicKey::ed25519(URL_SAFE_NO_PAD.encode(vec![0; n])).is_valid_public_key(),
+                n == 32
             );
         }
     }
@@ -354,7 +395,7 @@ mod tests {
     #[test]
     fn thumbprint_is_independent_of_verifier_dependency() {
         assert_eq!(
-            MlDsa44Jwk::new(X.into()).b64_thumbprint(),
+            PublicKey::ml_dsa_44(X.into()).b64_thumbprint(),
             "WgrJwmEEBt10jxJoaK-kys5EEuKYY1LJpdci01GQZTg"
         );
     }

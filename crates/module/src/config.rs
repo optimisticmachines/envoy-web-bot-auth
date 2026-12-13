@@ -1,6 +1,7 @@
 use serde::Deserialize;
 use std::error::Error;
 use std::fmt;
+use web_bot_auth::keyring::Algorithm;
 
 pub(crate) const DEFAULT_CLUSTER: &str = "web-bot-auth-key-resolver";
 const DEFAULT_TIMEOUT_MS: u64 = 2_000;
@@ -72,6 +73,30 @@ impl Default for ResolverCacheSettings {
     }
 }
 
+pub(crate) const DEFAULT_ALGORITHMS: &[Algorithm] = &[Algorithm::MlDsa44, Algorithm::Ed25519];
+
+fn deserialize_algorithms<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Algorithm>, D::Error> {
+    let names = Vec::<String>::deserialize(deserializer)?;
+    let mut algorithms = Vec::new();
+    for name in names {
+        let algorithm = name
+            .parse()
+            .ok()
+            .filter(|alg| DEFAULT_ALGORITHMS.contains(alg))
+            .ok_or_else(|| serde::de::Error::custom("unsupported signature algorithm"))?;
+        if algorithms.contains(&algorithm) {
+            return Err(serde::de::Error::custom("duplicate signature algorithm"));
+        }
+        algorithms.push(algorithm);
+    }
+    if algorithms.is_empty() {
+        return Err(serde::de::Error::custom("algorithms must not be empty"));
+    }
+    Ok(algorithms)
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Settings {
@@ -80,7 +105,8 @@ pub(crate) struct Settings {
     pub(crate) max_signature_lifetime_seconds: u64,
     pub(crate) clock_skew_seconds: u64,
     pub(crate) required_components: Vec<String>,
-    pub(crate) accept_legacy_signature_agent: bool,
+    #[serde(deserialize_with = "deserialize_algorithms")]
+    pub(crate) algorithms: Vec<Algorithm>,
     pub(crate) forward_identity_headers: bool,
 }
 
@@ -92,7 +118,7 @@ impl Default for Settings {
             max_signature_lifetime_seconds: DEFAULT_MAX_LIFETIME_SECONDS,
             clock_skew_seconds: DEFAULT_CLOCK_SKEW_SECONDS,
             required_components: Vec::new(),
-            accept_legacy_signature_agent: false,
+            algorithms: DEFAULT_ALGORITHMS.to_vec(),
             forward_identity_headers: true,
         }
     }
@@ -225,6 +251,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn algorithms_must_be_nonempty_unique_and_known() {
+        for config in [
+            r#"{"algorithms":[]}"#,
+            r#"{"algorithms":["ed25519","ed25519"]}"#,
+            r#"{"algorithms":["unknown"]}"#,
+            r#"{"accept_legacy_signature_agent":true}"#,
+        ] {
+            assert!(Settings::parse(config.as_bytes()).is_err());
+        }
+        assert!(Settings::parse(br#"{"algorithms":["ed25519"]}"#).is_ok());
+    }
+
+    #[test]
     fn empty_object_uses_public_defaults() {
         let settings = Settings::parse(b"{}").expect("defaults should parse");
         assert_eq!(settings, Settings::default());
@@ -239,7 +278,7 @@ mod tests {
             "max_signature_lifetime_seconds":300,
             "clock_skew_seconds":10,
             "required_components":["@method", "@path"],
-            "accept_legacy_signature_agent":true,
+            "algorithms":["ed25519"],
             "forward_identity_headers":false
         }"#,
         )

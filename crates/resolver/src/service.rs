@@ -6,18 +6,19 @@ use super::{
     fetch::{DnsResolver, FetchError, FetchErrorKind, HttpFetcher},
     loader::ResourceLoader,
     metrics::{Metrics, resolution_result},
-    resource::ResourceKeyEntry,
     ssrf::DestinationPolicy,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use web_bot_auth_protocol::{
-    MAX_AGENT_URL_BYTES, MAX_KEY_ID_BYTES, MlDsa44Jwk, ResolveRequest, ResolveResponse,
-    ResolverApiVersion, parse_discovery_target,
+    MAX_AGENT_URL_BYTES, MAX_KEY_ID_BYTES, ResolveRequest, ResolveResponse, ResolverApiVersion,
+    parse_discovery_target,
 };
 
 const TEST_KEY_THUMBPRINTS: &[&str] = &[
+    "poqkLGiymh_W0uP6PZFw-dvez3QJT5SolqXBCW38r0U",
+    "XqS8KAWB0Sc42bmWeKxan98eQKcHS4DVOHGc_kr_68E",
     "T4xl70S7MT6Zeq6r9V9fPJGVn76wfnXJ21-gyo0Gu6o",
     "_YL2mufzZyKURVN-IIfSsPWrlJ4ytLUBQ4FeEB7TMTE",
     "UfMh8xBkwSKhWcllpfd8iDPcXIj7TM2FaNBX96rQj8o",
@@ -116,7 +117,7 @@ impl ResolverService {
                 url: target.fetch_url,
             })
             .await?;
-        let response = match select_key(&loaded.resource, &request.key_id) {
+        let response = match loaded.resource.get(&request.key_id) {
             Some(jwk) => ResolveResponse::Resolved {
                 normalized_identifier,
                 jwk: jwk.clone(),
@@ -144,13 +145,6 @@ fn validate_request(
     }
     parse_discovery_target(&request.agent_url)
         .map_err(|_| FetchError::new(FetchErrorKind::BadRequest))
-}
-
-fn select_key<'a>(keys: &'a [ResourceKeyEntry], key_id: &str) -> Option<&'a MlDsa44Jwk> {
-    keys.iter()
-        .find(|key| key.kid.as_deref() == Some(key_id))
-        .or_else(|| keys.iter().find(|key| key.jwk.b64_thumbprint() == key_id))
-        .map(|key| &key.jwk)
 }
 
 fn known_test_key(key_id: &str) -> bool {

@@ -4,8 +4,8 @@ These keys and discovery documents exist only for end-to-end tests. They are
 not interoperability vectors and must never be used for an identity outside
 this repository.
 
-`agent-a` is the initial signing key. `agent-b` replaces it in rotation
-scenarios. The fixture-only resolver starts in `healthy_v1` and exposes these
+The initial JWK Set contains `agent-a` (ML-DSA-44) and the public RFC 9421
+Ed25519 test key. Rotation replaces both with `agent-b` (ML-DSA-44). The fixture-only resolver starts in `healthy_v1` and exposes these
 test-only modes over its Unix socket:
 
 ```text

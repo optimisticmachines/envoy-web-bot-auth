@@ -173,7 +173,7 @@ mod tests {
         },
     };
     use url::Url;
-    use web_bot_auth_protocol::{MlDsa44Jwk, ResolveRequest, ResolveResponse, ResolverApiVersion};
+    use web_bot_auth_protocol::{PublicKey, ResolveRequest, ResolveResponse, ResolverApiVersion};
 
     const X: &str = include_str!("../../../tests/vectors/ml-dsa-44.pub");
 
@@ -337,6 +337,32 @@ mod tests {
                 .resolve(request(format!("key-{index}")))
                 .await
                 .unwrap();
+        }
+        assert_eq!(http.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn mixed_keys_share_one_cached_fetch() {
+        let http = Arc::new(FakeHttp {
+            calls: AtomicUsize::new(0),
+            body: format!(r#"{{"keys":[{{"kty":"AKP","alg":"ML-DSA-44","pub":"{X}"}},{{"kty":"OKP","crv":"Ed25519","x":"JrQLj5P_89iXES9-vFgrIy29clF9CC_oPPsw3c5D0bs"}}]}}"#).into_bytes(),
+        });
+        let service = ResolverService::new(
+            Arc::new(FakeDns),
+            http.clone(),
+            DestinationPolicy::default(),
+            Limits::default(),
+            true,
+        )
+        .unwrap();
+        for id in [
+            PublicKey::ml_dsa_44(X.into()).b64_thumbprint(),
+            "poqkLGiymh_W0uP6PZFw-dvez3QJT5SolqXBCW38r0U".to_string(),
+        ] {
+            assert!(matches!(
+                service.resolve(request(id)).await.unwrap(),
+                ResolveResponse::Resolved { .. }
+            ));
         }
         assert_eq!(http.calls.load(Ordering::SeqCst), 1);
     }
@@ -547,7 +573,7 @@ mod tests {
             true,
         )
         .unwrap();
-        let key_id = MlDsa44Jwk::new(X.into()).b64_thumbprint();
+        let key_id = PublicKey::ml_dsa_44(X.into()).b64_thumbprint();
         assert!(matches!(
             service.resolve(request(key_id.clone())).await.unwrap(),
             ResolveResponse::Resolved { .. }

@@ -15,7 +15,7 @@ use web_bot_auth::{
     components::{
         CoveredComponent, DerivedComponent, HTTPField, HTTPFieldParameters, HTTPFieldParametersSet,
     },
-    keyring::{Algorithm, Thumbprintable},
+    keyring::Thumbprintable,
     message_signatures::{MessageSigner, UnsignedMessage},
 };
 
@@ -27,7 +27,7 @@ struct Args {
     /// Gateway URL whose request components will be signed.
     #[arg(long)]
     url: Url,
-    /// Test only private JWK containing ML-DSA-44 key material.
+    /// Private test JWK for Ed25519 or ML-DSA-44.
     #[arg(long)]
     key: std::path::PathBuf,
     /// Signature Agent identifier. It must match one of the fixture resolver hosts.
@@ -63,18 +63,11 @@ struct Args {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct PrivateJwk {
-    kty: String,
-    alg: String,
-    #[serde(rename = "pub")]
-    pub_key: String,
-    #[serde(rename = "priv")]
+    #[serde(flatten)]
+    public: Thumbprintable,
+    #[serde(rename = "priv", alias = "d")]
     seed: String,
-    #[serde(rename = "use")]
-    _use: Option<String>,
-    #[serde(rename = "comment")]
-    _comment: Option<String>,
 }
 
 struct SigningRequest {
@@ -136,21 +129,16 @@ async fn main() -> Result<(), String> {
     let jwk: PrivateJwk =
         serde_json::from_slice(&fs::read(&args.key).map_err(|_| "cannot read test private JWK")?)
             .map_err(|_| "invalid test private JWK")?;
-    if jwk.kty != "AKP" || jwk.alg != "ML-DSA-44" {
-        return Err("test private JWK must be an ML-DSA-44 AKP key".into());
-    }
+    let algorithm = jwk
+        .public
+        .algorithm()
+        .map_err(|_| "unsupported fixture key")?;
     let private_key: [u8; 32] = URL_SAFE_NO_PAD
         .decode(jwk.seed)
         .map_err(|_| "test private JWK has invalid base64url seed")?
         .try_into()
         .map_err(|_| "test private JWK seed must be 32 bytes")?;
-    let key_id = args.key_id.unwrap_or_else(|| {
-        Thumbprintable::AKP {
-            alg: "ML-DSA-44".into(),
-            pub_key: jwk.pub_key,
-        }
-        .b64_thumbprint()
-    });
+    let key_id = args.key_id.unwrap_or_else(|| jwk.public.b64_thumbprint());
     let authority = authority(&args.url)?;
     let signature_agent = format!(r#"{SIGNATURE_LABEL}="{}""#, args.agent);
     let mut request = SigningRequest {
@@ -175,7 +163,7 @@ async fn main() -> Result<(), String> {
         } else {
             Duration::from_secs(30)
         },
-        Algorithm::MlDsa44,
+        algorithm,
         &private_key,
     )
     .map_err(|_| "could not generate Web Bot Auth signature")?;
@@ -345,12 +333,8 @@ mod tests {
             .unwrap()
             .try_into()
             .unwrap();
-        let public = URL_SAFE_NO_PAD.decode(&private.pub_key).unwrap();
-        let key_id = Thumbprintable::AKP {
-            alg: private.alg,
-            pub_key: private.pub_key,
-        }
-        .b64_thumbprint();
+        let algorithm = private.public.algorithm().unwrap();
+        let key_id = private.public.b64_thumbprint();
         let mut request = SigningRequest {
             method: "GET".into(),
             authority: "gateway.test".into(),
@@ -364,12 +348,7 @@ mod tests {
             nonce: "test".into(),
             tag: "web-bot-auth".into(),
         }
-        .generate_signature_headers_content(
-            &mut request,
-            Duration::from_secs(30),
-            Algorithm::MlDsa44,
-            &key,
-        )
+        .generate_signature_headers_content(&mut request, Duration::from_secs(30), algorithm, &key)
         .unwrap();
         let dictionary = sfv::Parser::new(&request.signature_agent)
             .parse_dictionary::<sfv::Dictionary>()
@@ -381,7 +360,7 @@ mod tests {
         assert!(item.params.is_empty());
         let verifier = WebBotAuthVerifier::parse(&request).unwrap();
         let mut keyring = KeyRing::default();
-        keyring.import_raw(key_id, Algorithm::MlDsa44, public);
+        keyring.try_import_jwk(&private.public).unwrap();
         verifier.verify(&keyring, None).unwrap();
         assert!(
             request

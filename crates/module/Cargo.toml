@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Envoy dynamic module for Web Bot Auth verification with ML-DSA-44"
+description = "Envoy dynamic module for Web Bot Auth verification with Ed25519 and ML-DSA-44"
 publish = false
 
 [lib]

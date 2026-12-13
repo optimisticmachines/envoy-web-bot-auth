@@ -2,7 +2,7 @@
 
 ## Protocol profile
 
-This project uses ML-DSA-44 to implement a profile of
+This project implements a profile of
 [`draft-ietf-webbotauth-httpsig-protocol-01`](https://www.ietf.org/archive/id/draft-ietf-webbotauth-httpsig-protocol-01.html).
 The [IETF Datatracker](https://datatracker.ietf.org/doc/draft-ietf-webbotauth-httpsig-protocol/)
 records the current working-group revision and document status.
@@ -12,7 +12,17 @@ carry no parameters and identify the HTTPS JWK Set URL to fetch directly.
 A bare origin resolves to its root path. Agents using the well-known directory
 must sign its full URL.
 
-Envoy Web Bot Auth verifies ML-DSA-44 signatures using AKP public keys defined
+The resolver indexes supported public keys by their SHA-256 JWK thumbprints.
+The signed `keyid` selects one key. The module checks its thumbprint and
+requires its algorithm to be enabled. If the signature specifies `alg`, it
+must agree with the selected key. Verification uses that key once.
+
+Ed25519 uses an OKP JWK with `crv` set to `Ed25519` and `x` containing 32
+public key bytes encoded as unpadded base64url. The HTTP algorithm is
+`ed25519`. The thumbprint covers `crv`, `kty` and `x` as specified in
+[RFC 8037](https://www.rfc-editor.org/rfc/rfc8037.html#appendix-A.3).
+
+The profile extends draft -01 with ML-DSA-44 using AKP public keys defined
 in [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964.html).
 The JWK specifies `alg` as `ML-DSA-44` and `pub` as the unpadded
 base64url encoding of 1,312 public key bytes. The HTTP signature algorithm,
@@ -22,7 +32,7 @@ thumbprint computed over the canonical `alg`, `kty` and `pub` members.
 The module builds on Cloudflare's
 [`web-bot-auth`](https://docs.rs/web-bot-auth/0.9.0/web_bot_auth/) Rust crate for
 HTTP Message Signature parsing, signature-base construction, JWK handling, and
-ML-DSA-44 verification. This project adds Envoy integration, profile
+signature verification. This project adds Envoy integration, profile
 enforcement, key discovery, and admission policy.
 
 The default signature coverage requires `@authority` or `@target-uri` and the
@@ -32,16 +42,15 @@ additional supported components including `@method`, `@authority`, `@scheme`,
 `signature-agent`.
 
 The profile does not verify request bodies, arbitrary HTTP fields, multiple Web
-Bot Auth signatures, algorithms other than ML-DSA-44, redistributed key material,
-or directory response signatures. Legacy item `Signature-Agent` support is opt
-in.
+Bot Auth signatures, redistributed key material, or directory response signatures.
 
 The protocol is an active Internet Draft. This project does not change behavior
 automatically when a new revision appears. Each revision requires a normative
 review, fixtures, compatibility tests, and an explicit release decision. An RFC
 is treated as a new target until it passes the same review.
 
-The [ML-DSA-44 test vector](../tests/vectors/ml-dsa-44.json) shows the signed
+The [Ed25519](../tests/vectors/ed25519.json) and
+[ML-DSA-44](../tests/vectors/ml-dsa-44.json) vectors show the signed
 headers and public JWK. Known fixture keys are rejected unless
 `--allow-test-keys` is set for development.
 
@@ -52,7 +61,7 @@ until its expiry and covered request scope no longer permit it.
 
 The module posts JSON to `/v2/resolve` with `api_version` set to `v2`, the
 signed `agent_url` and the requested `key_id`. A successful lookup returns a
-`MlDsa44Jwk` and the normalized identifier. Deploy the module and resolver
+public JWK and the normalized identifier. Deploy the module and resolver
 together.
 
 ## Request flow
@@ -60,7 +69,7 @@ together.
 Envoy removes caller supplied assertion headers, parses the Web Bot Auth fields,
 and sends a resolve request to the local resolver unless the optional module
 cache has a fresh answer.
-The resolver returns either a normalized identifier with an ML-DSA-44 JWK or
+The resolver returns either a normalized identifier with a public JWK or
 authoritative key absence. The module recomputes the identifier and thumbprint
 and verifies the signature before emitting trusted headers.
 
@@ -76,7 +85,7 @@ Envoy + Web Bot Auth module
   v  miss or disabled                                            |
 Resolver callout (Unix socket or TCP)                            |
   |  resource cache, then bounded HTTPS discovery when needed    |
-  |  ML-DSA-44 JWK and identity, or authoritative key absence    |
+  |  public JWK and identity, or authoritative key absence       |
   +--------------------------------------------------------------+
   v
 Envoy module
@@ -95,7 +104,7 @@ The resolver has separate service, resource, fetch, cache, and limit layers.
 Resources are cached by exact fetch URL. The resolver retains the query for
 the fetch and removes the query and fragment from the identity. Each resolution
 uses one JWK Set. The resolver and the HTTPS trust chain establish which keys
-belong to the URL. ML-DSA-44 protects request signatures only.
+belong to the URL.
 
 [Moka](https://docs.rs/moka/0.12/moka/) caches validated responses and ensures
 that concurrent requests for the same resource share one refresh operation.

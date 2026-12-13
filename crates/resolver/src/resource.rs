@@ -2,16 +2,11 @@
 
 use super::fetch::{FetchError, FetchErrorKind, is_directory_url};
 use serde::Deserialize;
+use std::collections::HashMap;
 use url::Url;
-use web_bot_auth_protocol::MlDsa44Jwk;
+use web_bot_auth_protocol::PublicKey;
 
-pub(super) type ParsedResource = Vec<ResourceKeyEntry>;
-
-#[derive(Clone, Debug)]
-pub(super) struct ResourceKeyEntry {
-    pub(super) jwk: MlDsa44Jwk,
-    pub(super) kid: Option<String>,
-}
+pub(super) type ParsedResource = HashMap<String, PublicKey>;
 
 #[derive(Deserialize)]
 struct FetchedJwks {
@@ -27,6 +22,8 @@ struct FetchedJwk {
     kid: Option<String>,
     #[serde(rename = "pub")]
     public_key: Option<String>,
+    crv: Option<String>,
+    x: Option<String>,
 }
 
 pub(super) fn parse_resource(
@@ -43,32 +40,34 @@ fn parse_keys(
     jwks: FetchedJwks,
     max_keys: usize,
     directory: bool,
-) -> Result<Vec<ResourceKeyEntry>, FetchError> {
+) -> Result<ParsedResource, FetchError> {
     if jwks.keys.len() > max_keys {
         return Err(FetchError::new(FetchErrorKind::InvalidResource));
     }
-    jwks.keys
-        .into_iter()
-        .filter(|key| key.kty == "AKP" && key.alg.as_deref() == Some("ML-DSA-44"))
-        .map(|key| {
-            let kid = key.kid;
-            let jwk = MlDsa44Jwk::new(
-                key.public_key
-                    .ok_or_else(|| FetchError::new(FetchErrorKind::InvalidResource))?,
-            );
-            if !jwk.is_valid_public_key() {
-                return Err(FetchError::new(FetchErrorKind::InvalidResource));
+    let mut keys = HashMap::new();
+    let invalid = || FetchError::new(FetchErrorKind::InvalidResource);
+    for key in jwks.keys {
+        let jwk = match (key.kty.as_str(), key.alg.as_deref(), key.crv.as_deref()) {
+            ("AKP", Some("ML-DSA-44"), _) => {
+                PublicKey::ml_dsa_44(key.public_key.ok_or_else(invalid)?)
             }
-            if directory
-                && kid
-                    .as_deref()
-                    .is_some_and(|kid| kid != jwk.b64_thumbprint())
-            {
-                return Err(FetchError::new(FetchErrorKind::InvalidResource));
+            ("OKP", None | Some("Ed25519" | "EdDSA"), Some("Ed25519")) => {
+                PublicKey::ed25519(key.x.ok_or_else(invalid)?)
             }
-            Ok(ResourceKeyEntry { jwk, kid })
-        })
-        .collect()
+            _ => continue,
+        };
+        if !jwk.is_valid_public_key() {
+            return Err(invalid());
+        }
+        // Only the computed thumbprint can select a key, even for generic JWKS
+        // documents that use operator-defined kid labels.
+        let thumbprint = jwk.b64_thumbprint();
+        if directory && key.kid.is_some_and(|kid| kid != thumbprint) {
+            return Err(invalid());
+        }
+        keys.insert(thumbprint, jwk);
+    }
+    Ok(keys)
 }
 
 #[cfg(test)]
@@ -90,7 +89,7 @@ mod tests {
     fn ignores_other_algorithms_and_rejects_invalid_ml_dsa_keys() {
         let url = "https://agent.example/keys";
         assert!(
-            parse(url, r#"{"keys":[{"kty":"OKP","crv":"Ed25519","x":"old"}]}"#)
+            parse(url, r#"{"keys":[{"kty":"OKP","crv":"X25519","x":"old"}]}"#)
                 .unwrap()
                 .is_empty()
         );
@@ -105,13 +104,38 @@ mod tests {
     }
 
     #[test]
-    fn directory_kid_is_retained_and_must_be_the_thumbprint() {
+    fn ed25519_selection_uses_the_key_thumbprint_and_checks_declared_algorithms() {
+        let url = "https://agent.example/keys";
+        let body = r#"{"keys":[{"kty":"OKP","crv":"Ed25519","kid":"alias","alg":"Ed25519","x":"JrQLj5P_89iXES9-vFgrIy29clF9CC_oPPsw3c5D0bs"}]}"#;
+        let keys = parse(url, body).unwrap();
+        assert!(!keys.contains_key("alias"));
+        assert!(keys.contains_key("poqkLGiymh_W0uP6PZFw-dvez3QJT5SolqXBCW38r0U"));
+        assert!(
+            parse(
+                url,
+                &body.replace(r#""alg":"Ed25519""#, r#""alg":"ML-DSA-44""#)
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert!(parse(url, &body.replace("JrQL", "??")).is_err());
+        assert!(
+            parse(
+                "https://agent.example/.well-known/http-message-signatures-directory",
+                body
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn directory_kid_must_be_the_thumbprint() {
         let url = "https://agent.example/.well-known/http-message-signatures-directory";
         let body = format!(
             r#"{{"keys":[{{"kty":"AKP","alg":"ML-DSA-44","kid":"{THUMBPRINT}","pub":"{X}"}}]}}"#
         );
         let keys = parse(url, &body).unwrap();
-        assert_eq!(keys[0].kid.as_deref(), Some(THUMBPRINT));
+        assert_eq!(keys.get(THUMBPRINT), Some(&PublicKey::ml_dsa_44(X.into())));
 
         let invalid = body.replace(THUMBPRINT, "operator-label");
         assert_eq!(
